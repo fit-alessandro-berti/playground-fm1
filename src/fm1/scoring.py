@@ -13,7 +13,7 @@ from .episodes import Episode, prefix_positions
 from .model import Model
 
 
-def _similarity(actual: tuple, predicted: tuple) -> float:
+def edit_similarity(actual: tuple, predicted: tuple) -> float:
     if actual == predicted:
         return 1.0
     row = list(range(len(predicted) + 1))
@@ -97,7 +97,7 @@ def evaluate(
         actual = case.activities[visible:]
         stops[completion.status] += 1
         exact += completion.status == "end" and actual == completion.activities
-        similarity += _similarity(actual, completion.activities)
+        similarity += edit_similarity(actual, completion.activities)
         if show_cases:
             details.append(
                 {

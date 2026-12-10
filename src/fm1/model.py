@@ -49,13 +49,21 @@ class Model:
         if not math.isfinite(self.wait_intercept):
             raise ValueError("Invalid wait intercept")
 
+    def activity_scores(self, features: np.ndarray, offsets: np.ndarray) -> np.ndarray:
+        return features @ self.activity_weights + offsets
+
+    def log_waits(self, features: np.ndarray, priors: np.ndarray) -> np.ndarray:
+        return np.clip(
+            priors + features @ self.wait_weights + self.wait_intercept, 0, 40
+        )
+
     def probabilities(
         self,
         candidates: Candidates,
         *,
         allowed: Collection[Hashable] | None = None,
     ) -> np.ndarray:
-        scores = candidates.features @ self.activity_weights + np.log(candidates.prior)
+        scores = self.activity_scores(candidates.features, np.log(candidates.prior))
         if allowed is not None:
             scores = np.where(
                 [label in allowed for label in candidates.labels], scores, -np.inf
@@ -69,13 +77,9 @@ class Model:
         if not cursor.size:
             return [None] * len(candidates.labels)
         # Relative waits are learned on a log scale and restored with the supplied cases' scale.
-        values = (
-            candidates.wait_prior
-            + candidates.features @ self.wait_weights
-            + self.wait_intercept
-        )
         delays = (
-            np.expm1(np.clip(values, 0, 40)) * context.scale
+            np.expm1(self.log_waits(candidates.features, candidates.wait_prior))
+            * context.scale
             if context.has_timing
             else None
         )
