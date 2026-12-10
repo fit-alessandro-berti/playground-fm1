@@ -1,102 +1,56 @@
-# Case-based event-log forecasting
+# Transferable case prediction
 
-This package implements the case-based baseline in [ARCHITECTURE.txt](ARCHITECTURE.txt). It forecasts the next activity and wait for an XES case at a supplied cutoff. It also simulates continuations, reports censored KPIs, retrieves similar prefixes, clusters cases and variants, and evaluates forecasts on held-out log files.
+Give the model completed example cases and it predicts another case from the same process. It can start at the beginning of a case or extend a visible prefix. One small learned model works across logs and activity vocabularies.
 
-## Install
+## Run
 
 Python 3.11 or later is required.
 
 ```bash
 python -m pip install -e '.[test]'
-python -m pytest -q
+python train.py
+python test.py event_logs/00001_o2c.xes.gz
 ```
 
-Scikit-Learn supplies sparse vectorization, cosine neighbor search, clustering distances and the random-forest comparator. The core forecast combines retrieved empirical activity–wait pairs with smoothed suffix tables.
+Training writes the Git-ignored `model.fm1.json` in the repository root. The JSON contains shared coefficients and the numeric feature schema. Training uses the earlier cases of each log, ordered by initial event time when a common clock is available. Sampled training tasks divide those earlier cases into disjoint support and query sets. By default, testing supplies up to 96 examples from the earlier 70% of the given log and evaluates up to 128 cases from the rest. The split preserves an evaluation case on small logs. Use `--support-size 0 --query-size 0` on `test.py` to use the whole split.
 
-## Run on the bundled logs
+To measure transfer to an unseen process, exclude its file when fitting.
 
 ```bash
-fm1 profile event_logs/*.xes.gz --wall-clock
-
-fm1 forecast event_logs/00001_o2c.xes.gz Case_00357 \
-  --ordinal 2 --complete-traces --wall-clock --business --similar 5
-
-fm1 cluster event_logs/production.xes.gz --complete-traces --variants --clusters 3
+python train.py --exclude-log production --model /tmp/transfer.json
+python test.py event_logs/production.xes.gz --model /tmp/transfer.json
 ```
 
-Use `--cutoff` for a clock snapshot, `--ordinal` for event-by-event replay, or `--start` for a verified initiation watermark. Ordinals are the zero-based XML event positions. A clock snapshot consumes the whole visible timestamp group, and an ordinal can forecast a later event in the same group. Use `--paths 100 --horizon-hours 48 --max-events 30` to simulate paths. Add `--wait-factor 1.25` to compare a declared timing scenario from the same prefix.
+Supply case IDs to evaluate a specific task and see its predicted suffix.
 
-- `--complete-traces` declares offline closure at the recorded trace end where verified closure is unavailable. The remaining-time KPI is labeled accordingly. A live import can use a verified closure timestamp or a verified closure flag with its visibility time. A flag alone leaves closure timing unknown.
-- The four offset-free sources need a verified `--source-timezone` for absolute timestamps. `--wall-clock` declares a within-file replay assumption and omits absolute prediction dates and calendar features for those sources.
-- Event time controls visibility when the source has no mapped arrival field. Map `availability_key` for recorded arrival times. Use `--incomplete-cutoff` when you cannot establish that the absence of a new event through the cutoff is observable.
-- The two bundled lifecycle-sensitive logs use activity and transition together. Other sources default to activity name. A configured integer `sequence_key` can order timestamp ties, with XML position as the fallback.
+```bash
+python test.py event_logs/00001_o2c.xes.gz \
+  --support-case Case_00000 --support-case Case_00354 \
+  --query-case Case_00357 --prefix-events 2
+```
+
+The test report includes next-activity accuracy and log loss, candidate coverage, conditional wait error, and whole-case completion accuracy and edit similarity. It compares next-event metrics with the context-only empirical baseline. Use `--output` to save the JSON report.
+
+## How it works
+
+The context built from the supplied cases provides activity candidates and counts at several levels, including exact prefixes, recent transitions, and process-wide frequencies. For each candidate, the model sees numeric features such as relative frequency, repetition, recency, transition support, and typical waits. Activity names serve as local equality keys. The fitted coefficients apply to new candidates assembled from new cases, and inference uses a bounded shortlist and small vector operations. An unnamed outcome accounts for activity outside that shortlist.
+
+Training fits a regularized conditional logistic model for activity choices and Scikit-Learn ridge regression for waits. The learned coefficients adjust the empirical estimates for each prefix. Waits are fitted relative to the median positive gap in the supplied cases and converted back to seconds for forecasts. XES input uses `concept:name` and optional `time:timestamp`. Offset-free logs use within-file wall-clock time unless you set `--source-timezone`. A trace boundary supplies the end of a complete example in offline replay.
 
 ## Python API
 
 ```python
-from fm1 import Forecaster, ImportPolicy, PrefixIndex, Query, load_xes
+from fm1 import Case, Context, Model
 
-log = load_xes(
-    "event_logs/00001_o2c.xes.gz",
-    ImportPolicy(complete_traces=True, naive_wall_clock=True),
-)
-case = log.cases["Case_00357"]
-anchor = case.events[2]
-query = Query.from_case(case, anchor.time, ordinal=anchor.ordinal)
+model = Model.load("model.fm1.json")
+context = Context([
+    Case(("request", "review", "approve"), (0, 60, 120)),
+    Case(("request", "review", "reject"), (0, 30, 180)),
+])
+prefix = Case(("request", "review"), (0, 45))
 
-forecast = Forecaster(PrefixIndex(log)).forecast(query)
-print(forecast.probabilities)
-print(forecast.wait_interval())
+print(model.predict(context, prefix))
+print(model.complete(context, prefix, max_events=20))
 ```
 
-Activity keys are tuples. Reserved START and END markers have separate identities. Waits are seconds from the forecast’s stated timing reference. The forecast reports the distinct and effective history support, timing coverage and an explicit fallback status when the empirical idle tail has insufficient support. Rollouts expose the sampled steps, stop reasons and bounds for censored completion times and deadline probabilities.
-
-| Package | Responsibilities |
-| --- | --- |
-| `fm1.xes`, `fm1.records` | Typed XES import, source policy, case observations, and flattened event rows |
-| `fm1.prefix`, `fm1.business`, `fm1.distance` | Exact prefix encoding, allowlisted attributes, masked distances |
-| `fm1.index`, `fm1.forecast` | Eligible history, sparse retrieval, backoff and joint forecasts |
-| `fm1.rollout`, `fm1.kpi`, `fm1.anomaly` | Simulation, scenario rules, supported KPIs and calibrated scores |
-| `fm1.similarity`, `fm1.models` | Case and process similarity, k-medoids, and comparator estimators |
-| `fm1.evaluation` | Shared replay, temporal splits, coverage-aware metrics, and diagnostics |
-
-## Business fields and source policies
-
-Sequence and timing work without business inputs. Reviewed event mappings for the bundled sources are available through `fm1.business.local_fields`. Trace fields need a source-specific availability declaration. `ImportPolicy.trace_known_keys` maps each allowed trace field to its recorded known-from timestamp. `FieldSpec.known_time_key` does the same for an event field. `FieldSpec` also registers semantic type, units, update rules and feature role. Offset-free deadline values can use an explicit field `timezone`. Raw XES attributes remain available for inspection, including explicit presence and any mapped global defaults.
-
-The CLI accepts a JSON file via `--config`. Each top-level key is the source filename without `.xes` and `.gz`. For example, a live export with verified start and closure timestamps can use this mapping when its source records those fields.
-
-```json
-{
-  "orders": {
-    "import": {
-      "start_key": "start:timestamp",
-      "closure_key": "closure:timestamp",
-      "closure_available_key": "closure:recorded",
-      "availability_key": "arrival:timestamp",
-      "trace_known_keys": {"deadline": "deadline:recorded"}
-    },
-    "fields": [
-      {"scope": "trace", "key": "deadline", "semantic_type": "deadline"},
-      {"scope": "event", "key": "amount", "semantic_type": "number", "unit": "EUR"}
-    ],
-    "deadline": {"key": "deadline", "anchor": "absolute"}
-  }
-}
-```
-
-A `cost` rule declares the monetary field, unit and aggregation. A relative SLA can use `verified_start` or `first_observed_event` as its anchor when that matches the policy. Provide `administrative_cutoffs` as a map from case keys to credible observation timestamps to include open cases in the competing-risks estimator. Scenario results describe empirical conditioning or the supplied simulation rule.
-
-## Evaluate
-
-```bash
-fm1 benchmark \
-  --development event_logs/00001_o2c.xes.gz \
-  --held-out event_logs/production.xes.gz \
-  --complete-traces --wall-clock --max-cases 4 --anchors-per-case 3 \
-  --rollout-examples 2 --paths 8 --output benchmark.json
-```
-
-The benchmark uses fixed settings across file partitions. Within each file, earlier cases form the history split, and history rows enter only after their closure is observable at each cutoff. Each comparison uses the same held-out cases and replay points. The report includes full-cohort and common-scored business comparisons, field presence, support, timing coverage, activity loss, and horizon-specific rollout and KPI scores. It includes known-variant retrieval and separate activity and timing anomaly scores from controlled injections. The Python API also evaluates documented anomalies and controlled scenario effects.
-
-The comparators include first-order and suffix tables, recorded-suffix replay, a stochastic process tree with order-reversal evidence for parallel blocks, empirical competing risks with administrative censoring, and Scikit-Learn classification and timing regression. Remove the sampling flags to use every eligible replay point. Fitting the random forest separately at distinct temporal snapshots can make full-file comparisons expensive.
+Build a context once and reuse it for repeated predictions. The `Case` API also accepts sequences without timestamps. For live use, supply completed cases available at the time of the request.

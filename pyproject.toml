@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "playground-fm1"
-version = "0.1.0"
-description = "Point-in-time case-based forecasting for XES event logs"
+version = "0.2.0"
+description = "Vocabulary-independent case prediction for XES event logs"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["numpy>=1.24", "scipy>=1.10", "scikit-learn>=1.4", "tzdata>=2024.1"]
+dependencies = ["numpy>=1.24", "scipy>=1.10", "scikit-learn>=1.4", "threadpoolctl>=3.1", "tzdata>=2024.1"]
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
@@ -18,6 +18,7 @@ fm1 = "fm1.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+namespaces = false
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

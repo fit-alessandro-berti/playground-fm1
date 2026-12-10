@@ -221,3 +221,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local baseline model dump
+/model.fm1.json
+/.model.fm1.json.*.tmp

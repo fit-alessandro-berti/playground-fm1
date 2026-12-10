@@ -13,18 +13,8 @@ from threadpoolctl import threadpool_limits
 
 from .cases import Case, Special
 from .context import FEATURE_NAMES, Context
+from .episodes import prefix_positions
 from .model import Model
-
-
-def prefix_positions(size: int, maximum: int | None = None) -> tuple[int, ...]:
-    """Select evenly spaced points, including START and END if space permits."""
-    if maximum is None or size + 1 <= maximum:
-        return tuple(range(size + 1))
-    if maximum < 1:
-        raise ValueError("The number of prefixes must be positive")
-    if maximum == 1:
-        return (size // 2,)
-    return tuple(i * size // (maximum - 1) for i in range(maximum))
 
 
 @dataclass
