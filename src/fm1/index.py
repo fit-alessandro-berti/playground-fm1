@@ -33,13 +33,14 @@ class Match:
 class Snapshot:
     def __init__(
         self, rows: Sequence[Anchor], scale: float, encoder: Encoder,
-        version: str, case_count: int,
+        version: str, case_count: int, condition: Selector | None = None,
     ):
         self.rows = tuple(rows)
         self.scale = scale
         self.encoder = encoder
         self.version = version
         self.case_count = case_count
+        self.condition = condition
         self.starts: list[int] = []
         self.observed: list[int] = []
         self.exact: dict[bytes, list[int]] = defaultdict(list)
@@ -144,8 +145,9 @@ class PrefixIndex:
         self.encoder = encoder or Encoder()
         if history_cases is not None and set(history_cases) - log.cases.keys():
             raise ValueError("Unknown history case keys")
+        self.history_cases = frozenset(log.cases if history_cases is None else history_cases)
         chosen = (case for key, case in log.cases.items()
-                  if history_cases is None or key in history_cases)
+                  if key in self.history_cases)
         entries = [
             (ready, case.closure.assumed, case.key, case)
             for case in chosen if case.closure is not None
@@ -202,7 +204,7 @@ class PrefixIndex:
         if condition is not None:
             for row in rows:
                 digest.update(repr((row.ref.case.key, row.ref.next_index)).encode())
-        snapshot = Snapshot(rows, scale, self.encoder, digest.hexdigest(), count)
+        snapshot = Snapshot(rows, scale, self.encoder, digest.hexdigest(), count, condition)
         if condition is None:
             self._cache[cache_key] = snapshot
             if len(self._cache) > 2:

@@ -101,7 +101,7 @@ class _Clock:
                 early.utcoffset() == late.utcoffset()
                 and early.astimezone(UTC).astimezone(self.zone).replace(tzinfo=None) == value
             )
-            value = early
+            value = max((early, late), key=lambda point: point.astimezone(UTC))
         mode = "utc" if value.tzinfo is not None else "wall"
         if mode == "wall" and not self.wall:
             raise ValueError("Naive timestamps require source_timezone or naive_wall_clock=True")
@@ -193,6 +193,12 @@ def _parse_case(element, process, classifier, policy, globals_, clock) -> tuple[
                 raise ValueError(f"{process}/{key}: closure precedes the final event")
             closure = Closure(end, max(end, visible or end), False,
                               end_valid and (visible is None or visible_valid))
+    elif flag and policy.closure_available_key:
+        visible, visible_valid = clock.read(attributes, policy.closure_available_key)
+        if visible is not None and visible_valid:
+            if events and visible < events[-1].time:
+                raise ValueError(f"{process}/{key}: closure visibility precedes the final event")
+            closure = Closure(visible, visible, False, False)
     selected = policy.complete_traces
     if closure is None and (selected is True or (selected and key in selected)) and events:
         last = events[-1]

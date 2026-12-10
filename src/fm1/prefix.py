@@ -58,6 +58,10 @@ class Prefix:
     def sequence(self) -> tuple[Token, ...]:
         return tuple(token for token, valid in zip(self.recent, self.activity_mask) if valid)
 
+    @property
+    def state_token(self) -> Token:
+        return self.recent[-1] if self.count else Marker.START
+
 
 class Encoder:
     def __init__(self, fields: Sequence[FieldSpec] = (), *, calendar: bool = False):

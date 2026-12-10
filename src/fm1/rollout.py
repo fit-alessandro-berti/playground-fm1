@@ -15,7 +15,10 @@ from .index import Selector, Snapshot
 from .prefix import Anchor, Prefix, seconds
 from .records import Attribute, Attributes, Event, Marker, Query, Token
 
-Stop = Literal["completed", "time_cap", "event_cap", "unsupported", "missing_timing", "missing_inputs"]
+Stop = Literal[
+    "completed", "time_cap", "event_cap", "unsupported", "missing_timing", "missing_inputs",
+    "unresolved_tail",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,8 +179,12 @@ class Simulator:
                 len(first_weights), size=options.paths, p=first_weights / first_weights.sum(),
             )] if len(first_weights) else [None] * options.paths
         )
-        paths = tuple(self._path(query, root, first, draw, snapshot, options, scenario, rng)
-                      for draw in draws)
+        paths = tuple(
+            self._tail_path((), 0.0, first, options) if (
+                first.unresolved_tail and rng.random() < first.unresolved_tail
+            ) else self._path(query, root, first, draw, snapshot, options, scenario, rng)
+            for draw in draws
+        )
         return Rollout(query.cutoff, paths, options.horizon_seconds,
                        index.log.absolute_time and first.absolute_origin is not None,
                        first, index.log.duration_kpi)
@@ -239,10 +246,24 @@ class Simulator:
                 if step is None:
                     return Path(tuple(suffix), "unsupported", elapsed, None)
             else:
-                sample = self.forecaster.predict_prefix(query, prefix, snapshot).draw(rng)
+                forecast = self.forecaster.predict_prefix(
+                    query, prefix, snapshot, history_cutoff=root_query.cutoff,
+                )
+                sample = forecast.draw(rng)
                 if sample is None:
+                    if forecast.unresolved_tail:
+                        return self._tail_path(tuple(suffix), elapsed, forecast, config)
                     return Path(tuple(suffix), "unsupported", elapsed, None)
                 step = _sample_step(sample)
+
+    @staticmethod
+    def _tail_path(
+        suffix: tuple[SimulatedEvent, ...], elapsed: float, forecast: Forecast, config: RolloutConfig,
+    ) -> Path:
+        through = elapsed + (forecast.tail_through or 0)
+        if through >= config.horizon_seconds:
+            return Path(suffix, "time_cap", config.horizon_seconds, None)
+        return Path(suffix, "unresolved_tail", through, None)
 
     def _local_time(
         self, instant: datetime, sample: JointSample | None, events: list[Event],
@@ -268,7 +289,7 @@ def observed_value(name: str, value: object, *, activity: Token | None = None) -
         return bool(
             attribute is not None and attribute.observed
             and attribute.value in (value, (type(value).__name__, value))
-            and (activity is None or prefix.recent[-1] == activity)
+            and (activity is None or prefix.state_token == activity)
         )
     return condition
 
