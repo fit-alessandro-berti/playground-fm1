@@ -227,7 +227,7 @@ class Gower:
             b = right.get(spec.name, Observed())
             if not (a.observed or b.observed):
                 continue
-            activity = a.activity if spec.same_activity else None
+            activity = (a.activity if a.observed else b.activity) if spec.same_activity else None
             scale = self.scales.get((spec.name, activity))
             if spec.numeric and scale is None:
                 continue

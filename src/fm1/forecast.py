@@ -1,0 +1,246 @@
+"""Joint empirical activity and wait forecasts with variable-order backoff."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Iterable, Literal, Mapping, Sequence
+import math
+
+import numpy as np
+
+from .index import PrefixIndex, Selector, Snapshot
+from .prefix import Anchor, Prefix
+from .records import Query, Token
+
+Estimator = Literal["neighbors", "first_order", "suffix", "suffix_replay"]
+
+
+@dataclass(frozen=True, slots=True)
+class Interval:
+    median: float
+    lower: float
+    upper: float
+    level: float
+
+
+@dataclass(frozen=True, slots=True)
+class JointSample:
+    anchor: Anchor
+    probability: float
+    wait: float | None
+
+    @property
+    def activity(self) -> Token:
+        return self.anchor.activity
+
+    @property
+    def case_key(self) -> str:
+        return self.anchor.ref.case.key
+
+
+def quantile(values: Sequence[float], weights: Sequence[float], probability: float) -> float:
+    """Inverse weighted empirical CDF."""
+    order = np.argsort(values, kind="stable")
+    ordered = np.asarray(values, dtype=float)[order]
+    cumulative = np.cumsum(np.asarray(weights, dtype=float)[order])
+    index = np.searchsorted(cumulative, cumulative[-1] * probability, side="left")
+    return float(ordered[min(index, len(ordered) - 1)])
+
+
+def interval(values: Sequence[float], weights: Sequence[float], level: float = 0.9) -> Interval | None:
+    if not 0 < level < 1:
+        raise ValueError("Interval level must be between zero and one")
+    if not values:
+        return None
+    tail = (1 - level) / 2
+    return Interval(quantile(values, weights, 0.5), quantile(values, weights, tail),
+                    quantile(values, weights, 1 - tail), level)
+
+
+def _case_weights(samples: Iterable[tuple[str, float]]) -> Mapping[str, float]:
+    weights: dict[str, float] = defaultdict(float)
+    for case, weight in samples:
+        weights[case] += weight
+    return weights
+
+
+def effective_size(weights: Iterable[float]) -> float:
+    weights = tuple(weights)
+    squared = sum(weight * weight for weight in weights)
+    return sum(weights) ** 2 / squared if squared else 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class Forecast:
+    samples: tuple[JointSample, ...]
+    status: str
+    context_cases: int
+    context_scale: float
+    context_version: str
+    context_labels: frozenset[Token]
+    distinct_cases: int
+    effective_cases: float
+    timing_coverage: float
+    survival_probability: float | None
+    survival_timing_coverage: float
+    timing_reference: str
+    absolute_origin: datetime | None
+    level: float
+
+    @property
+    def probabilities(self) -> dict[Token, float]:
+        probabilities: dict[Token, float] = defaultdict(float)
+        for sample in self.samples:
+            probabilities[sample.activity] += sample.probability
+        return dict(probabilities)
+
+    def wait_interval(self, activity: Token | None = None, *, level: float | None = None) -> Interval | None:
+        timed = [(sample.wait, sample.probability) for sample in self.samples
+                 if sample.wait is not None and (activity is None or sample.activity == activity)]
+        return interval([wait for wait, _ in timed], [weight for _, weight in timed],
+                        self.level if level is None else level)
+
+    def absolute_interval(
+        self, activity: Token | None = None, *, level: float | None = None,
+    ) -> tuple[datetime, datetime, datetime] | None:
+        waits = self.wait_interval(activity, level=level)
+        if self.absolute_origin is None or waits is None:
+            return None
+        return tuple(self.absolute_origin + timedelta(seconds=wait)
+                     for wait in (waits.median, waits.lower, waits.upper))
+
+    def draw(self, rng: np.random.Generator) -> JointSample | None:
+        if not self.samples:
+            return None
+        weights = np.array([sample.probability for sample in self.samples])
+        return self.samples[rng.choice(len(weights), p=weights / weights.sum())]
+
+
+def _pool(
+    indexes: Iterable[int], snapshot: Snapshot, weights: Mapping[int, float] | None = None,
+) -> tuple[dict[int, float], float]:
+    candidates = {index: 1.0 if weights is None else weights[index] for index in indexes}
+    groups: dict[str, list[int]] = defaultdict(list)
+    for index in candidates:
+        groups[snapshot.rows[index].ref.case.key].append(index)
+    group_weights = []
+    for group in groups.values():
+        best = max(candidates[index] for index in group)
+        group_weights.append(best)
+        ratio = best / sum(candidates[index] for index in group)
+        for index in group:
+            candidates[index] *= ratio
+    total = sum(group_weights)
+    return ({index: weight / total for index, weight in candidates.items()} if total else {},
+            effective_size(group_weights))
+
+
+def _mix(base: dict[int, float], other: Mapping[int, float], weight: float) -> dict[int, float]:
+    if not base:
+        return dict(other)
+    if not other or weight <= 0:
+        return base
+    combined = {index: value * (1 - weight) for index, value in base.items()}
+    for index, value in other.items():
+        combined[index] = combined.get(index, 0.0) + value * weight
+    return combined
+
+
+class Forecaster:
+    def __init__(
+        self, index: PrefixIndex, *, estimator: Estimator = "neighbors", timing: bool = True,
+        business: bool = False, tau: float = 0.25, smoothing: float = 8.0,
+        level: float = 0.9,
+    ):
+        if estimator not in {"neighbors", "first_order", "suffix", "suffix_replay"}:
+            raise ValueError(f"Unknown estimator {estimator!r}")
+        if not math.isfinite(tau) or tau <= 0 or not math.isfinite(smoothing) or smoothing <= 0:
+            raise ValueError("tau and smoothing must be finite and positive")
+        if not 0 < level < 1:
+            raise ValueError("Interval level must be between zero and one")
+        self.index = index
+        self.estimator = estimator
+        self.timing = timing
+        self.business = business
+        self.tau = tau
+        self.smoothing = smoothing
+        self.level = level
+
+    def _weights(self, prefix: Prefix, snapshot: Snapshot) -> dict[int, float]:
+        base, _ = _pool(snapshot.observed if prefix.count else snapshot.starts, snapshot)
+        suffixes = prefix.suffixes[:1] if self.estimator == "first_order" else prefix.suffixes
+        for suffix in suffixes:
+            bucket, size = _pool(snapshot.suffix.get(suffix, ()), snapshot)
+            base = _mix(base, bucket, size / (size + self.smoothing))
+        if self.estimator in {"first_order", "suffix"}:
+            return base
+        matches = snapshot.nearest(prefix, timing=self.timing, business=self.business)
+        weights = {match.index: math.exp(-match.distance.value / self.tau) for match in matches}
+        neighbors, size = _pool(weights, snapshot, weights)
+        if self.estimator == "suffix_replay":
+            return neighbors
+        strength = max((
+            weights[match.index] * match.distance.coverage for match in matches
+        ), default=0.0)
+        return _mix(base, neighbors, strength * size / (size + self.smoothing))
+
+    def forecast(
+        self, query: Query, *, condition: Selector | None = None, level: float | None = None,
+    ) -> Forecast:
+        if query.case.process_key != self.index.log.process_key:
+            raise ValueError("Query and history must belong to the same process")
+        prefix = self.index.encoder.encode(query)
+        snapshot = self.index.snapshot(query.cutoff, exclude=query.case.key, condition=condition)
+        return self.predict_prefix(query, prefix, snapshot, level=level)
+
+    def predict_prefix(
+        self, query: Query, prefix: Prefix, snapshot: Snapshot, *, level: float | None = None,
+    ) -> Forecast:
+        level = self.level if level is None else level
+        if not 0 < level < 1:
+            raise ValueError("Interval level must be between zero and one")
+        weights = self._weights(prefix, snapshot)
+        idle = prefix.idle
+        wait_unknown = prefix.anchor is None or bool(query.events and not query.events[-1].time_valid)
+        condition_wait = idle is not None and not query.event_anchored
+        status = "empty_context" if not weights else "ok"
+        known_mass = sum(weight for index, weight in weights.items()
+                         if snapshot.rows[index].delay is not None)
+        surviving = None
+        if condition_wait and weights:
+            filtered = {
+                index: weight for index, weight in weights.items()
+                if (delay := snapshot.rows[index].delay) is not None and delay > idle
+            }
+            mass = sum(filtered.values())
+            surviving = mass / known_mass if known_mass else None
+            if mass:
+                weights = {index: weight / mass for index, weight in filtered.items()}
+            else:
+                status = "unconditioned_activity_fallback"
+                wait_unknown = True
+        wait_origin = query.cutoff if condition_wait else prefix.anchor
+        absolute_origin = wait_origin if (
+            self.index.log.absolute_time and not wait_unknown and query.complete_cutoff
+        ) else None
+        samples = []
+        for index, weight in weights.items():
+            anchor = snapshot.rows[index]
+            wait = anchor.delay
+            if wait_unknown:
+                wait = None
+            elif condition_wait and wait is not None:
+                wait -= idle
+            samples.append(JointSample(anchor, weight, wait))
+        support = _case_weights((sample.case_key, sample.probability) for sample in samples)
+        labels = frozenset(snapshot.rows[index].activity
+                           for index in (snapshot.observed if prefix.count else snapshot.starts))
+        return Forecast(
+            tuple(samples), status, snapshot.case_count, snapshot.scale, snapshot.version, labels,
+            len(support), effective_size(support.values()),
+            sum(sample.probability for sample in samples if sample.wait is not None),
+            surviving, known_mass, "cutoff" if condition_wait else "anchor",
+            absolute_origin, level,
+        )

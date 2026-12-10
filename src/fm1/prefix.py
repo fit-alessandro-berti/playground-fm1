@@ -69,8 +69,8 @@ class Encoder:
     def encode(self, query: Query) -> Prefix:
         last = query.events[-1] if query.events else None
         if last:
-            as_of = max(last.time, last.available_at)
-        elif query.case.start is not None and query.case.start_known_at <= query.cutoff:
+            as_of = max(last.time, max(event.available_at for event in query.events))
+        elif query.case.start_known_at is not None and query.case.start_known_at <= query.cutoff:
             as_of = query.case.start_known_at
         else:
             as_of = query.cutoff
