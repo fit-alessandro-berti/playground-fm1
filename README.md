@@ -62,7 +62,7 @@ Activity keys are tuples. Reserved START and END markers have separate identitie
 
 ## Business fields and source policies
 
-Sequence and timing work without business inputs. Reviewed event mappings for the bundled sources are available through `fm1.business.local_fields`. Trace fields need a source-specific availability declaration. `ImportPolicy.trace_known_keys` maps each allowed trace field to its recorded known-from timestamp. `FieldSpec.known_time_key` does the same for an event field. `FieldSpec` also registers semantic type, units, update rules and feature role. Raw XES attributes remain available for inspection, including explicit presence and any mapped global defaults.
+Sequence and timing work without business inputs. Reviewed event mappings for the bundled sources are available through `fm1.business.local_fields`. Trace fields need a source-specific availability declaration. `ImportPolicy.trace_known_keys` maps each allowed trace field to its recorded known-from timestamp. `FieldSpec.known_time_key` does the same for an event field. `FieldSpec` also registers semantic type, units, update rules and feature role. Offset-free deadline values can use an explicit field `timezone`. Raw XES attributes remain available for inspection, including explicit presence and any mapped global defaults.
 
 The CLI accepts a JSON file via `--config`. Each top-level key is the source filename without `.xes` and `.gz`. For example, a live export with verified start and closure timestamps can use this mapping when its source records those fields.
 

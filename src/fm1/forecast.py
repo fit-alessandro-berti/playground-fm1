@@ -107,6 +107,7 @@ class Forecast:
     tail_through: float | None = None
     censoring_cases: int = 0
     survival_cases: int = 0
+    idle_seconds: float | None = None
 
     @cached_property
     def probabilities(self) -> Mapping[Token, float]:
@@ -394,4 +395,5 @@ class Forecaster:
             tail_through,
             censoring_cases,
             survival_cases,
+            idle,
         )

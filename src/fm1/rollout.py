@@ -11,6 +11,7 @@ from typing import Literal
 
 import numpy as np
 
+from .clock import time_on_axis
 from .forecast import Forecast, Forecaster, Interval, JointSample, interval
 from .index import Selector, Snapshot
 from .prefix import Anchor, Prefix, seconds
@@ -395,10 +396,8 @@ class Simulator:
                 keys.append(spec.known_time_key)
             for key in set(keys) & step.attributes.keys():
                 source = step.attributes[key]
-                value = source.value
-                if isinstance(value, datetime) and (value.tzinfo is None) == (
-                    instant.tzinfo is None
-                ):
+                value = time_on_axis(source.value, step.source_time, spec.timezone)
+                if value is not None:
                     attributes[key] = replace(source, value=value + shift)
         return attributes
 

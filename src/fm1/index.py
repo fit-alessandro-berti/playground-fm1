@@ -173,7 +173,7 @@ class Snapshot:
         if len(indexes) <= limit:
             return list(indexes)
         # Match progress before applying the more expensive masked distances.
-        # Dispersion across the bucket avoids tying every shortlist to the oldest cases.
+        # Limit repeated anchors before merging the candidate buckets.
         ranked = sorted(
             indexes,
             key=lambda index: (

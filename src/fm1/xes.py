@@ -12,6 +12,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 from zoneinfo import ZoneInfo
 
+from .clock import localize
 from .records import Attribute, Attributes, Case, Closure, Event, Log
 
 
@@ -108,14 +109,7 @@ class _Clock:
         local = value
         valid = True
         if value.tzinfo is None and self.zone:
-            early = value.replace(tzinfo=self.zone, fold=0)
-            late = value.replace(tzinfo=self.zone, fold=1)
-            valid = (
-                early.utcoffset() == late.utcoffset()
-                and early.astimezone(UTC).astimezone(self.zone).replace(tzinfo=None)
-                == value
-            )
-            value = max((early, late), key=lambda point: point.astimezone(UTC))
+            value, valid = localize(value, self.zone)
         mode = "utc" if value.tzinfo is not None else "wall"
         if mode == "wall" and not self.wall:
             raise ValueError(

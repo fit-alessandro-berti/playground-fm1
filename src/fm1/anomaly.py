@@ -76,7 +76,7 @@ def delay_score(forecast: Forecast) -> Anomaly:
     survival = forecast.survival_probability
     return Anomaly(
         None,
-        None,
+        forecast.idle_seconds,
         None,
         None,
         _score(survival),

@@ -260,6 +260,7 @@ def _forecast(forecast: Forecast) -> dict:
         "effective_case_support": forecast.effective_cases,
         "timing_coverage": forecast.timing_coverage,
         "timing_reference": forecast.timing_reference,
+        "idle_seconds": forecast.idle_seconds,
         "survival_probability": forecast.survival_probability,
         "survival_timing_coverage": forecast.survival_timing_coverage,
         "unresolved_tail": forecast.unresolved_tail,

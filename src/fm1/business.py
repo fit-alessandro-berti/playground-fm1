@@ -11,6 +11,7 @@ from typing import Literal
 
 import numpy as np
 
+from .clock import time_on_axis
 from .records import Activity, Attribute, Case, Event
 
 SemanticType = Literal["number", "category", "boolean", "deadline", "duration"]
@@ -34,6 +35,7 @@ class FieldSpec:
     use_default: bool = False
     required_in_rollout: bool = False
     known_time_key: str | None = None
+    timezone: str | None = None
 
     def __post_init__(self):
         if self.scope not in {"trace", "event"}:
@@ -121,19 +123,15 @@ def _scalar(
         if not math.isfinite(value) or (spec.semantic_type == "duration" and value < 0):
             return Observed()
     elif spec.semantic_type == "deadline":
-        if isinstance(value, str):
-            try:
-                value = datetime.fromisoformat(value)
-            except ValueError:
-                return Observed()
-        if not isinstance(value, datetime) or anchor is None:
-            return Observed()
-        if (value.tzinfo is None) != (anchor.tzinfo is None):
+        deadline = (
+            time_on_axis(value, anchor, spec.timezone) if anchor is not None else None
+        )
+        if deadline is None:
             return Observed()
         resolution = (
             "date" if attribute.raw and len(attribute.raw) == 10 else "timestamp"
         )
-        value = (value - anchor).total_seconds()
+        value = (deadline - anchor).total_seconds()
     elif isinstance(value, (str, bool, int, float)):
         if isinstance(value, float) and not math.isfinite(value):
             return Observed()
@@ -178,12 +176,12 @@ def _event_value(
     def read(event: Event) -> Observed:
         if spec.known_time_key:
             attribute = event.attributes.get(spec.known_time_key)
-            known = attribute.value if attribute else None
-            if (
-                not isinstance(known, datetime)
-                or (known.tzinfo is None) != (as_of.tzinfo is None)
-                or known > as_of
-            ):
+            known = (
+                time_on_axis(attribute.value, as_of, spec.timezone)
+                if attribute
+                else None
+            )
+            if known is None or known > as_of:
                 return Observed()
         return _scalar(event.attributes.get(spec.key), spec, anchor)
 

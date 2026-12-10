@@ -86,6 +86,7 @@ def test_anomaly_sources_and_unsupported_labels():
     idle = model.forecast(Query.from_case(case, at(110)))
     ongoing = delay_score(idle)
     assert ongoing.ongoing_score == inf
+    assert ongoing.wait == 10
     assert calibrate([[regular]]).flags(altered) == ("timing",)
 
 
@@ -107,3 +108,30 @@ def test_rollout_never_reveals_actual_future_trace_values():
     result = Simulator(model).run(query, RolloutConfig(paths=2, seed=2))
     assert result.stops == {"missing_inputs": 2}
     assert [path.suffix[0].activity for path in result.paths] == [("B",), ("B",)]
+
+
+def test_date_only_deadline_records_resolution_on_a_declared_clock():
+    from datetime import datetime
+
+    from fm1 import Encoder, FieldSpec
+
+    case = make_case("query", ("A", 0), start=0)
+    case = replace(
+        case,
+        attributes={
+            "due": Attribute(
+                "trace",
+                "due",
+                "date",
+                datetime.fromisoformat("2020-01-02"),
+                raw="2020-01-02",
+            )
+        },
+        known_from={"due": at(0)},
+    )
+    query = Query.from_case(case, at(0), ordinal=0)
+    field = FieldSpec("trace", "due", "deadline", timezone="Europe/Berlin")
+    value = Encoder([field]).encode(query).business[field.name]
+    assert value.observed and value.resolution == "date" and value.value == 23 * 3600
+    assert DeadlineRule("due", timezone="Europe/Berlin").resolve(query) == at(23 * 3600)
+    assert DeadlineRule("due").resolve(query) is None

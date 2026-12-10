@@ -161,3 +161,17 @@ def test_business_availability_and_backoff_condition():
     )
     assert ("B",) not in f.probabilities
     assert f.context_cases == 2
+
+
+def test_neighbors_cap_contributions_by_case_and_total_results():
+    cases = [
+        make_case(f"c{i}", *(("A", i * 10 + k) for k in range(8))) for i in range(75)
+    ]
+    running = make_case("run", ("A", 1000), ("A", 1001))
+    index = PrefixIndex(make_log(*cases))
+    query = Query.from_case(running, at(1001), ordinal=1)
+    snapshot = index.snapshot(query.cutoff)
+    matches = snapshot.nearest(index.encoder.encode(query))
+    keys = [snapshot.rows[match.index].ref.case.key for match in matches]
+    assert len(keys) == 64
+    assert max(keys.count(key) for key in set(keys)) <= 3

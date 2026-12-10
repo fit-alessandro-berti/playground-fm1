@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
+from .clock import time_on_axis
 from .forecast import Interval, interval
 from .prefix import seconds
 from .records import Case, Marker, Query, Token
@@ -20,6 +21,7 @@ class DeadlineRule:
     anchor: Literal["absolute", "verified_start", "first_observed_event"] = "absolute"
     seconds_per_unit: float = 3600.0
     known_from: Literal["mapped", "start", "first_event"] = "mapped"
+    timezone: str | None = None
 
     def __post_init__(self):
         if self.anchor not in {"absolute", "verified_start", "first_observed_event"}:
@@ -46,12 +48,7 @@ class DeadlineRule:
         ):
             return None
         if self.anchor == "absolute":
-            raw = value.value
-            if isinstance(raw, datetime) and (raw.tzinfo is None) == (
-                query.cutoff.tzinfo is None
-            ):
-                return raw
-            return None
+            return time_on_axis(value.value, query.cutoff, self.timezone)
         if self.anchor == "verified_start":
             start = (
                 case.start
