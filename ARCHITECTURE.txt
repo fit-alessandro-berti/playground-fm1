@@ -1,0 +1,398 @@
+CASE-BASED EVENT-LOG BASELINE
+=============================
+
+1. What the log must supply
+---------------------------
+
+Use one XES trace as one case and one XES file as one process by default.
+The required event data are case membership, activity identity, and
+timestamp. Timestamped case history is enough to estimate which activity
+comes next and when. Prediction from a running prefix also needs a
+cutoff and a context of historical cases whose completion is known or
+explicitly assumed for an offline benchmark. Vendor, amount, carrier,
+and similar business attributes are optional. A process can use the same
+baseline even if it supplies none of them.
+
+  Input                  XES mapping and role
+  ---------------------  --------------------------------------------------
+  Process namespace      Dataset ID from the loader. Separates vocabularies,
+                         scales, indexes and case IDs. Routing metadata.
+  Case ID                Trace-level concept:name and trace membership.
+                         Groups and joins events. Split and lookup key.
+  Activity               Event-level concept:name. Categorical input and
+                         next-event target. See classifier rules below.
+  Event time             Event-level time:timestamp. Orders events, produces
+                         elapsed-time features and sets the timing target.
+  Event order            Within-trace XML position. Retains the order of
+                         tied events when a source sequence is unavailable.
+  Query cutoff           Supplied by the caller or replay harness. Defines
+                         the visible prefix and time since the last event.
+  Case completion        Verified completion flag/time from the data source,
+                         or an offline complete-trace declaration. Selects
+                         context cases and supplies the END target.
+  Event availability     Source arrival/update time when available. Controls
+                         visibility if different from event time.
+  Case start time        Verified start when available. Otherwise the first
+                         recorded event anchors observed age and lead time.
+
+Case and event identifiers serve as keys. Use the original event ID when
+available, for example event.id in the payment log. Otherwise use dataset
+ID, case key and ordinal for an immutable file snapshot. Keep repeated
+activities and equal-time events. A matching activity and timestamp alone
+give insufficient evidence that two records are duplicates.
+
+In a flattened table, the common case:concept:name column denotes the
+trace identifier. The concept:name and time:timestamp columns denote the
+event activity and event time. Retain the source ordinal when flattening.
+
+Completion and availability matter even though they are rarely XES fields.
+A trace boundary identifies the final record in the file. For an offline
+benchmark, require an explicit declaration that a selected set of traces
+can be treated as complete. In that mode append END at the last recorded
+event unless a verified closure timestamp is available. Label the resulting
+KPI as time to recorded trace end. A live or truncated export requires
+verified closure evidence to enter the completed context. An event with
+lifecycle:transition=complete completes that activity instance. Use a
+separate case closure rule. If arrival times are unavailable, offline
+replay uses event-time visibility and documents the assumption.
+
+2. Local XES profile and import policy
+--------------------------------------
+
+The 18 files in playground-fm1/event_logs contain 19,262 traces and
+326,163 events. Every trace has concept:name. Every event has concept:name
+and a parseable time:timestamp. All 13 numbered files supply event.amount
+and event.org:resource on every event. Roles, trace-level business fields
+and lifecycle attributes vary by file. The trace and event namespaces
+matter because both use concept:name for different purposes.
+Map vendor or carrier only when the process supplies an explicit field
+with that meaning. Resource identifies an assignment or actor.
+
+  * Parse typed XES attributes and keep scope, key, declared type, value,
+    and explicit presence. Treat XES global declarations as metadata.
+    Materialize a default only if the import mapping gives it a business
+    meaning. An absent key starts as missing. Preserve raw attributes for
+    inspection and use an explicit allowlist to build model inputs.
+  * Use event.concept:name as the default activity classifier. With
+    start/complete events, as in activities_of_daily_living, use the tuple
+    (concept:name, lifecycle:transition) when predicting raw log events.
+    Use that tuple for bpic2013_incidents as well, where transitions give
+    states such as Assigned and Resolved. A constant lifecycle value
+    adds no distinction, as in the municipality and production logs.
+    A completion-only view is a separate task with its own denominators
+    and targets. Never infer activity order from translated display names.
+  * Parse offset-aware times into UTC before subtraction. Files 00001,
+    00006, 00007 and 00009 contain timestamps without offsets. Supply
+    the source timezone for absolute forecasts and calendar features.
+    An offline within-file benchmark can use naive wall-clock gaps on a
+    single time axis if it declares that assumption. In that mode disable
+    cross-log clock comparisons and absolute timestamps. Mark timing
+    unknown where timezone ambiguities prevent a valid gap.
+  * Use chronological order with XML position as the stable tie-breaker.
+    The local files are already nondecreasing within trace and have
+    32,073 adjacent zero gaps, including 23,556 in bpic2015_municipality_1.
+    Preserve zero as a valid delay. Treat serialized order within a tie
+    as a convention unless the source supplies a reliable sequence.
+    Score tied and untied events separately. For clock-only snapshots,
+    consume the whole timestamp group at the cutoff. The next-event
+    target is the first ordered event after that group. For event-by-event
+    replay, use an ordinal watermark within the trace.
+
+Each event enters a normalized record with (process_key, case_key,
+ordinal, activity_key, event_time, available_time, event_attributes).
+Keep trace attributes separately with their known-from times where
+available. Attach source-schema and timezone choices to the index version.
+For historical queries include only context cases whose closure was
+visible at the cutoff. With offline synthetic END use prior trace ends
+strictly earlier than the query timestamp for other cases. Exclude the
+query case from context in both modes.
+
+3. Exact prefix encoding
+------------------------
+
+Let k be the number of visible events, t_k the last event time, and q the
+forecast cutoff. Historical records are built at each observed event
+anchor and store three items with different roles.
+
+    X_k       Prefix state computed from events 1 through k
+    (A, D)    Next activity key and delay t_(k+1) - t_k
+    ref       Pointer to the next record, remaining suffix and closure
+
+Store one record per anchor per completed trace. Put the next event's
+attributes and all later data behind ref on the target side. Query
+encoding uses the same X_k plus idle time q - t_k. Empty cases use a
+separate START state and context pool. With no verified start time, the
+empty-prefix path can predict the first activity but cannot time it from
+case initiation. After a first observed event, elapsed age is available.
+
+  Block            Fields and representation
+  ---------------  -----------------------------------------------------
+  Recent sequence  Last eight activity tokens, ordered oldest to newest.
+                   Left-pad with PAD and a validity mask.
+                   Record last one, two and three tokens as suffix keys.
+  Whole prefix     k, sparse unigram and bigram counts, and adjacent
+                   repeat count. Store log1p(k) for progress comparisons.
+                   Use normalized count vectors for neighbor search.
+  Recent gaps      Up to seven inter-event gaps aligned to the eight
+                   recent activity slots. Carry a mask and distinguish
+                   a zero gap from a missing gap.
+  Case time        Age from a verified start or first observed event.
+                   Keep the anchor type. Include median of observed gaps
+                   within the recent window when gaps are available.
+  Idle time        q - t_k in seconds, when the cutoff is fully observable.
+                   Used to condition waiting times after matching.
+  Calendar         Optional local weekday and hour from the anchor when
+                   timezone and activity schedule are meaningful.
+  Business         Typed, explicitly mapped fields observed by the anchor.
+                   Carry observed masks and the source-specific mapping.
+
+Assign activity tokens by exact equality in the process namespace. Use
+sparse one-hot identity or token equality for these labels. Reserve PAD
+for layout, START for initiation, and END for closure. Keep different
+unseen query labels distinct through
+query-local tokens so they can be compared for equality with each other.
+Only a context-supported label can get a named forecast probability.
+Report unseen targets separately in evaluation or use an explicit,
+validated OTHER probability bucket.
+
+Use seconds for raw delays and targets. For feature distances, map each
+nonnegative gap or age x to log1p(x / s), where s is the median positive
+inter-event gap in point-in-time context. Use a one-second floor and
+fallback. Keep zero at zero. Store the scale with the context snapshot.
+Durations of different policy regimes can still differ after scaling.
+Use only completed context available at the cutoff to compute corpus
+scales or rarity weights. Where time of day helps, use sine and cosine of
+hour-of-week with a 168-hour period, or circular distance on that period.
+
+Use normalized edit distance on the unpadded recent sequence. Use L1
+differences of aligned log-gap and age features, averaged over observed
+pairs and clipped after dividing by 2. Compare ages with consistent
+anchors. A usable optional attribute block uses a typed Gower distance.
+Start with sequence, time and attribute weights of 0.55, 0.25 and 0.20.
+Renormalize over usable blocks. Track comparison coverage and back off
+when a match relies on little shared evidence. Compare masked values
+only where both are observed. Similarity can use prefix length or age
+bands. Total eventual length and fraction of the final trace are targets
+or retrospective analysis fields.
+
+4. Optional business attributes
+-------------------------------
+
+Choose fields by meaning and availability. Store each as
+(scope, key, semantic_type, known_from, update_rule, feature_role).
+Scope keeps event and trace versions of a name distinct. Use known_from
+to decide if a value can appear in the prefix. For changing event fields,
+consider the anchor value, latest observed value if it remains valid,
+and a short-window summary such as median, count or age since update.
+A missing anchor value and a value carried forward from an earlier event
+have different provenance. The first run uses sequence and timing. Add
+business blocks one at a time and measure what they contribute.
+
+  * Numbers. Keep a numeric value and observed flag. For a registered
+    field such as amount or RequestedAmount, define its unit and scope.
+    If skewed, transform x to log1p(x/u) for nonnegative values or to
+    sign(x) * log1p(abs(x)/u) for signed values, using a fixed scale u.
+    Compute center and spread from eligible context. Use the median
+    and IQR on the transformed scale, clip the standardized value to
+    [-3,3] and divide its pairwise difference by 6 for distance. If IQR
+    is zero, use the 95th minus the 5th percentile as the spread and
+    omit the field if that is also zero. Use unit conversion before scaling
+    where currencies or units differ. Compare event values only where
+    their meanings agree across the matched activities. Use sums only
+    for fields known to be additive. Repeated snapshots of an amount
+    use latest value or change, so the same amount is counted once.
+  * Categories and booleans. Encode process-local scoped tokens and
+    compare by equality. An optional sparse categorical block can use
+    one-hot features for observed categories. Preserve distinct states
+    for an explicit false, a missing key, and a present unseen value.
+    A vendor, carrier, role, priority or impact code is nominal unless
+    an ordering is explicitly configured. A field declared as an XES
+    integer can still be nominal, as with Cost Type.
+  * Roles and resources. Use org:role, role, or org:group when the mapping
+    confirms their meanings. Use role history and a handoff indicator
+    from adjacent observed role or resource assignments, with a mask if
+    either side is absent. Raw org:resource and worker:id are excluded
+    from the default match. A known staffing policy may justify a
+    separately evaluated process-local categorical feature.
+  * Dates and durations. Derive time to a known deadline from its value
+    at the anchor. Use a resolution mask for date-only values. Keep
+    observed service durations in a separate block from gaps between
+    events. A recorded service duration belongs to the prefix only after
+    the source makes it visible.
+  * IDs, text and high-cardinality fields. Keep opaque identifiers, such
+    as Rfp_id, RfpNumber, and event.id, as lookup metadata. Leave free
+    text such as note out of the default encoding. A reviewed mapping can
+    extract typed fields or a small categorical vocabulary from text.
+
+Apply these rules to the common variants in the local files.
+
+  Log                  Fields and use
+  -------------------  ----------------------------------------------------
+  00001_o2c            Event amount is an optional numeric value.
+                       org:resource supplies observed handoffs.
+  00002_hire2retire    Event org:role is optional. Trace case_type and era
+                       are categories once their availability is verified.
+                       Hold back branch_imbalance until its source is known.
+  00005_offer2accept   Trace case:priority is optional when known early.
+                       Require evidence before using case:total_amount or
+                       case:escalated. If escalation is an outcome, encode
+                       escalation already observed in the prefix instead.
+  00009_p2p            Event role is present on only 2,797 of 18,462 events.
+                       Keep its missing mask and allow timing/sequence-only
+                       matching for prefixes without a comparable role.
+  00012_camp2lead      Trace budget_limit and deadline_hours can be inputs
+                       if set before the forecast. If deadline_hours is
+                       from case start, use it for the SLA with that anchor.
+  Municipality         Trace startDate can anchor age; endDate can anchor
+                       verified closure or be a target. Treat caseStatus,
+                       last_phase and requestComplete as retrospective until
+                       their historical values are available. Planned dates
+                       require evidence that the version was known in time.
+  Request for payment  Trace RequestedAmount can enter the numeric block
+                       once known at request time. Cost Type is categorical
+                       and constant in this file. Use event.concept:name
+                       for the activity sequence.
+  Production           Use event work_order:quantity if visible. Treat
+                       duration:minutes, quantity:completed and rejected
+                       counts as values observed at reporting time. Later
+                       values may be KPI targets. Confirm start:timestamp
+                       semantics before deriving service times.
+
+Use only fields available at the same prediction point in the query and
+historical prefix. Trace serialization does not establish that its fields
+were known at START. Final state, completed totals, final case status and
+future deadlines enter features only as separately verified historical
+values. Fields with no confirmed provenance stay out of matching.
+
+Worked example from the first order-to-cash trace
+-------------------------------------------------
+
+    k  Activity          Seconds since first event  Increment
+    1  O_Submit_Order                          0          -
+    2  O_Validate                           2416       2416
+    3  O_Amend_Order                        6210       3794
+    4  C_Check_Credit                       8100       1890
+
+At the third event, X_3 has the following layout before scaling.
+
+    activity slots   [PAD, PAD, PAD, PAD, PAD, Submit, Validate, Amend]
+    activity mask    [  0,   0,   0,   0,   0,      1,        1,     1]
+    gap seconds      [   -,    -,    -,    -,    -,      2416, 3794]
+    gap mask         [   0,    0,    0,    0,    0,         1,    1]
+    age and count    6210 seconds from first observed event, k=3
+    prefix bigrams   Submit -> Validate, Validate -> Amend
+
+The abbreviated tokens above stand for the full labels in the table.
+If enabled, the observed anchor amount is 24.52. The latest handoff
+flag is true because events 2
+and 3 have different resources. The retrieval vector uses only these
+observed values. C_Check_Credit and 1,890 seconds are the target pair.
+In a replay taken 600 seconds later with no new event, idle time is 600.
+A matching historical transition with D=1,890 contributes a residual
+delay of 1,290 seconds. No absolute timezone is assumed in this example.
+
+5. Using the encoding for forecasts and other tasks
+---------------------------------------------------
+
+Index observed prefixes by full sequence hash, suffix keys, and sparse
+unigram/bigram vectors. Re-rank candidates with the distances above.
+Weight a prefix at distance d by exp(-d / tau), starting with tau=0.25.
+Limit each case to three candidates before taking up to 64 overall.
+Set each case's total weight to its best candidate weight, distributed
+proportionally among its retained prefixes. This limits the influence
+of repeated events. Preserve the observed activity and wait as a joint
+weighted sample so timing can depend on the activity.
+
+Mix the neighbor distribution with a variable-order transition table
+over the same joint samples. Starting from a process-wide pool, mix each
+one- to three-token suffix bucket with its parent using bucket weight
+n_eff / (n_eff + 8), where n_eff is effective distinct-case sample size.
+Calculate n_eff = (sum W_c)^2 / sum(W_c^2) over total weights W_c per case.
+Use the same support weight multiplied by nearest-match weight for the
+neighbor component. Sparse or distant matches give more weight to
+backoff. Keep START in a separate pool. For an idle time e and a complete
+cutoff, keep transitions whose waits D > e and report residual D-e.
+For an event-anchored query, use the ordinal watermark and allow later
+same-time events. Update activity probabilities after filtering. Report
+timing coverage and distinct-case support. If the idle tail is unsupported,
+label the unconditioned activity fallback and leave idle-adjusted timing
+unavailable. Estimate the median and 5th/95th percentiles from timed
+samples. Use a wider or narrower interval when the caller requests it.
+
+  * Rollout and lead time. Sample activity, wait and the associated next
+    record jointly, update the prefix features, and repeat to END or
+    the declared time/event cap. Carry forward stable attributes and
+    update changing fields under their registered rule. Mark paths with
+    unavailable future inputs or timing as unresolved when required.
+    Return activity and time suffixes, completion probability, and
+    remaining-time and completion-date intervals with censoring shown.
+    An event-count stop before the deadline leaves the outcome unknown.
+  * KPIs. Trace duration and rework count can use sequence and timestamps.
+    An on-time KPI requires a deadline or SLA rule known by the cutoff.
+    Verified business lead time uses a start and closure time. A cost
+    KPI needs amounts known to be costs and an aggregation rule. Estimate
+    only supported quantities. Bound deadline probabilities by counting
+    unknown paths first as late and then as on time.
+  * Similarity and clustering. Use normalized sparse n-grams, prefix
+    length, repeats and robust timing summaries, with a separate optional
+    business block. Search comparable case prefixes or cluster complete
+    cases and variants with k-medoids. A variant is an exact activity
+    sequence with timing summaries attached. Use name-invariant features
+    such as branching, loops, first-occurrence patterns and duration
+    distributions for cross-process vectors. Add a semantic block when
+    an explicit shared taxonomy exists.
+  * Anomalies. From a preceding forecast, score activity with -log(p)
+    and timing with the conditional empirical tail for that activity.
+    Score an ongoing delay from the wait survival probability. Track
+    unsupported cases separately. Calibrate per-case alert thresholds on
+    earlier runs and explain which event, wait and support drove a flag.
+  * What-if. Start from the same observed prefix. A scenario can
+    condition on historically observed values of a registered field at
+    the decision point, or apply a declared routing, timing or resource
+    rule. Apply conditioning consistently to both retrieval and backoff.
+    Return KPI differences, support and unresolved share. A causal
+    intervention estimate requires a defined action, pre-action
+    covariates, overlap and a defensible identification design.
+
+6. What to compare
+------------------
+
+Use the same temporal context cutoffs and case splits for every
+comparison. Hold out entire files for transfer evaluation and freeze
+feature rules on development files. Within each held-out file use only
+the eligible history for feature scales and retrieval. Compare sequence
+only, sequence plus timing, and sequence plus timing plus business
+attributes. Run the business comparison both on common scored prefixes
+and on every eligible prefix with backoff. Report optional-field presence
+and forecast coverage. Separate tied events, idle cutoffs, unseen
+activities, short prefixes and small context sizes.
+
+Measure next-activity accuracy and probabilistic loss, wait MAE in
+seconds or hours, interval coverage and width, suffix accuracy and END
+coverage, plus remaining-time and KPI errors at a common horizon. Report
+SLA scores only where deadlines are defined. Evaluate similarity with
+known variants or related process structures, anomalies with documented
+or injected deviations, and scenario effects with known policy changes
+or controlled simulations. Report the two anomaly sources separately.
+
+Compare the following estimators with identical input mappings.
+
+  * First-order and suffix-only transition tables with empirical waits
+    isolate the value of whole-prefix and business feature retrieval.
+  * Nearest-prefix suffix replay copies an eligible historical continuation
+    after the same idle filter. It preserves correlations across later
+    activities, waits and outcomes. Its path support is the recorded set.
+  * A stochastic process tree or Petri net can constrain enabled work and
+    represent concurrency. It adds discovery, alignment and timing setup.
+  * A competing-risks survival model can use open cases to estimate long
+    tails when credible administrative censoring times are available.
+  * Tree-based classification and timing regression test the value of
+    dense business fields when per-process fitting is acceptable.
+
+Start with importer and feature fixtures for every schema pattern above.
+Check point-in-time visibility, START/END, timezone handling, tied
+events, stable category equality, missing versus zero, optional fields
+known at the anchor, and unknown labels. Recompute the worked example
+from the local log to check feature and target alignment. Verify joint
+probability normalization, time ordering in rollouts, and that simulated
+first steps match the one-step distribution within sampling error.
