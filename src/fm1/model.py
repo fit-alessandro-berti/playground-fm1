@@ -12,9 +12,9 @@ from tempfile import NamedTemporaryFile
 import numpy as np
 
 from .cases import Case, Special
-from .context import FEATURE_NAMES, Candidates, Context, Cursor
+from .context import FEATURE_NAMES, FEATURE_NAMES_V3, Candidates, Context, Cursor
 
-FORMAT_VERSION = 3
+FORMAT_VERSION = 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,15 +177,20 @@ class Model:
     @classmethod
     def load(cls, path: str | Path) -> Model:
         payload = json.loads(Path(path).read_text(encoding="utf-8"))
-        if (
-            payload.get("format") != FORMAT_VERSION
-            or tuple(payload.get("features", ())) != FEATURE_NAMES
-        ):
+        schema = tuple(payload.get("features", ()))
+        version = payload.get("format")
+        legacy = version == 3 and schema == FEATURE_NAMES_V3
+        if not (legacy or (version == FORMAT_VERSION and schema == FEATURE_NAMES)):
             raise ValueError(
                 "Model format or feature schema changed. Run train.py again"
             )
-        return cls(
+        weights = (
             np.asarray(payload["activity_weights"], dtype=float),
             np.asarray(payload["wait_weights"], dtype=float),
-            float(payload["wait_intercept"]),
         )
+        if legacy:
+            if any(weight.shape != (len(schema),) for weight in weights):
+                raise ValueError("Invalid model coefficients")
+            padding = len(FEATURE_NAMES) - len(schema)
+            weights = tuple(np.pad(weight, (0, padding)) for weight in weights)
+        return cls(*weights, float(payload["wait_intercept"]))
