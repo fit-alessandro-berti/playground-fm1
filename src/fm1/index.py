@@ -67,6 +67,18 @@ class Snapshot:
     def gower(self) -> Gower:
         return Gower.fit(self.encoder.fields, [row.prefix.business for row in self.rows])
 
+    @cached_property
+    def clock_only(self) -> Snapshot:
+        rows = [row for row in self.rows if (
+            row.prefix.count == 0 or row.ref.event is None or row.ref.event.time != row.prefix.anchor
+        )]
+        if len(rows) == len(self.rows):
+            return self
+        return Snapshot(
+            rows, self.scale, self.encoder, sha256((self.version + ":clock").encode()).hexdigest(),
+            len({row.ref.case.key for row in rows}), self.condition,
+        )
+
     def nearest(
         self, query: Prefix, *, timing: bool = True, business: bool = False,
         limit: int = 64, shortlist: int = 256,

@@ -117,6 +117,19 @@ class Query:
         return self.ordinal is not None
 
     @classmethod
+    def at_start(cls, case: Case, cutoff: datetime | None = None) -> Query:
+        """Take a verified START watermark before events tied with initiation."""
+        cutoff = cutoff if cutoff is not None else case.start
+        if cutoff is None or cutoff != case.start or (
+            case.start_known_at is None or case.start_known_at > cutoff
+        ):
+            raise ValueError("A START watermark requires a verified start visible at initiation")
+        query = cls.from_case(case, cutoff)
+        if any(event.time < cutoff for event in query.events):
+            raise ValueError("A START watermark cannot follow observed events")
+        return cls(case, cutoff, (), -1)
+
+    @classmethod
     def from_case(
         cls, case: Case, cutoff: datetime, *, ordinal: int | None = None,
         complete_cutoff: bool = True,

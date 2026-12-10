@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import cached_property
+from types import MappingProxyType
 from typing import Iterable, Literal, Mapping, Sequence
 import math
 
@@ -54,9 +56,12 @@ def interval(values: Sequence[float], weights: Sequence[float], level: float = 0
         raise ValueError("Interval level must be between zero and one")
     if not values:
         return None
+    order = np.argsort(values, kind="stable")
+    ordered = np.asarray(values, dtype=float)[order]
+    cumulative = np.cumsum(np.asarray(weights, dtype=float)[order])
     tail = (1 - level) / 2
-    return Interval(quantile(values, weights, 0.5), quantile(values, weights, tail),
-                    quantile(values, weights, 1 - tail), level)
+    indexes = np.searchsorted(cumulative, cumulative[-1] * np.array([0.5, tail, 1 - tail]))
+    return Interval(*(float(value) for value in ordered[np.minimum(indexes, len(ordered) - 1)]), level)
 
 
 def _case_weights(samples: Iterable[tuple[str, float]]) -> Mapping[str, float]:
@@ -72,7 +77,7 @@ def effective_size(weights: Iterable[float]) -> float:
     return sum(weights) ** 2 / squared if squared else 0.0
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class Forecast:
     samples: tuple[JointSample, ...]
     status: str
@@ -92,18 +97,25 @@ class Forecast:
     tail_through: float | None = None
     censoring_cases: int = 0
 
-    @property
-    def probabilities(self) -> dict[Token, float]:
+    @cached_property
+    def probabilities(self) -> Mapping[Token, float]:
         probabilities: dict[Token, float] = defaultdict(float)
         for sample in self.samples:
             probabilities[sample.activity] += sample.probability
-        return dict(probabilities)
+        return MappingProxyType(dict(probabilities))
+
+    @cached_property
+    def _intervals(self) -> dict[tuple[Token | None, float], Interval | None]:
+        return {}
 
     def wait_interval(self, activity: Token | None = None, *, level: float | None = None) -> Interval | None:
-        timed = [(sample.wait, sample.probability) for sample in self.samples
-                 if sample.wait is not None and (activity is None or sample.activity == activity)]
-        return interval([wait for wait, _ in timed], [weight for _, weight in timed],
-                        self.level if level is None else level)
+        level = self.level if level is None else level
+        key = activity, level
+        if key not in self._intervals:
+            timed = [(sample.wait, sample.probability) for sample in self.samples
+                     if sample.wait is not None and (activity is None or sample.activity == activity)]
+            self._intervals[key] = interval([wait for wait, _ in timed], [weight for _, weight in timed], level)
+        return self._intervals[key]
 
     def absolute_interval(
         self, activity: Token | None = None, *, level: float | None = None,
@@ -210,6 +222,8 @@ class Forecaster:
         level = self.level if level is None else level
         if not 0 < level < 1:
             raise ValueError("Interval level must be between zero and one")
+        if not query.event_anchored and query.complete_cutoff and prefix.count:
+            snapshot = snapshot.clock_only
         weights, tail, tail_through, censoring_cases = self._distribution(
             prefix, snapshot, query, history_cutoff or query.cutoff,
         )
