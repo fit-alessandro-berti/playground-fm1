@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import re
+
+ANSI_STYLE = re.compile(r"\x1b\[\d+(?:;\d+)*m")
+EFFECT_KEYS = ("activity_log_loss", "log_wait_mae", "completion_edit_loss")
+
 DISPLAY_FEATURES = {
     "log_prior": "Empirical probability (log)",
     "start": "Start of case",
@@ -19,13 +24,18 @@ DISPLAY_FEATURES = {
 
 def _table(title, headers, rows) -> str:
     rows = (headers, *(tuple(str(cell) for cell in row) for row in rows))
-    widths = [max(map(len, column)) for column in zip(*rows)]
+
+    def width(value):
+        return len(ANSI_STYLE.sub("", value))
+
+    widths = [max(map(width, column)) for column in zip(*rows)]
 
     def line(row):
-        return "  ".join(
-            value.ljust(width) if i == 0 else value.rjust(width)
-            for i, (value, width) in enumerate(zip(row, widths))
-        ).rstrip()
+        cells = []
+        for i, (value, column_width) in enumerate(zip(row, widths)):
+            padding = " " * (column_width - width(value))
+            cells.append(value + padding if i == 0 else padding + value)
+        return "  ".join(cells).rstrip()
 
     divider = "  ".join("-" * width for width in widths)
     return "\n".join((title, line(headers), divider, *(line(row) for row in rows[1:])))
@@ -52,12 +62,61 @@ def _duration(seconds) -> str:
     return f"{seconds:,.2f} s"
 
 
-def _effect(benefit):
-    return (
-        _number(benefit["activity_log_loss"], "+.5f"),
-        _number(benefit["log_wait_mae"], "+.5f"),
-        _percent(benefit["completion_edit_loss"], delta=True),
-    )
+def _paint(text, *, color, good, best=False) -> str:
+    if not color:
+        return text
+    style = "32" if good else "31"
+    if best:
+        style = f"1;{style}"
+    return f"\x1b[{style}m{text}\x1b[0m"
+
+
+def _comparison(label, model, empirical, *, color, higher=False, display=_number):
+    model_text, empirical_text = display(model), display(empirical)
+    if (
+        color
+        and model is not None
+        and empirical is not None
+        and model_text != empirical_text
+    ):
+        model_wins = model > empirical if higher else model < empirical
+        model_text = _paint(model_text, color=color, good=model_wins, best=model_wins)
+        empirical_text = _paint(
+            empirical_text, color=color, good=not model_wins, best=not model_wins
+        )
+    return label, model_text, empirical_text
+
+
+def _best_effects(rows):
+    return {
+        key: max((row["benefit"][key] or 0 for row in rows), default=0)
+        for key in EFFECT_KEYS
+    }
+
+
+def _effect(benefit, strongest, *, color):
+    cells = []
+    for key in EFFECT_KEYS:
+        value = benefit[key]
+        if key == "completion_edit_loss":
+            text = _percent(value, delta=True)
+            significant = value is not None and round(value * 100, 2) != 0
+        else:
+            text = _number(value, "+.5f")
+            significant = value is not None and round(value, 5) != 0
+        if significant:
+            text = _paint(
+                text,
+                color=color,
+                good=value > 0,
+                best=value > 0 and value == strongest[key],
+            )
+        cells.append(text)
+    return tuple(cells)
+
+
+def _edit_similarity(loss):
+    return _percent(1 - loss if loss is not None else None)
 
 
 def _feature_name(feature: str) -> str:
@@ -67,7 +126,8 @@ def _feature_name(feature: str) -> str:
     return f"{name} (log)" if feature.startswith("log_") else name
 
 
-def training_report(report: dict) -> str:
+def training_report(report: dict, *, color: bool = False) -> str:
+    converged = report["activity_fit_converged"]
     sections = [
         _table(
             "Training summary",
@@ -82,10 +142,10 @@ def training_report(report: dict) -> str:
                 (
                     "Activity fit",
                     f"{report['activity_fit_iterations']} iterations, "
-                    + (
-                        "converged"
-                        if report["activity_fit_converged"]
-                        else "not converged"
+                    + _paint(
+                        "converged" if converged else "not converged",
+                        color=color,
+                        good=converged,
                     ),
                 ),
                 ("Training elapsed", _duration(report["training_seconds"])),
@@ -96,15 +156,17 @@ def training_report(report: dict) -> str:
             "Training fit",
             ("Metric", "Model", "Empirical"),
             [
-                (
+                _comparison(
                     "Activity log loss ↓",
-                    _number(report["fitted_log_loss"]),
-                    _number(report["empirical_log_loss"]),
+                    report["fitted_log_loss"],
+                    report["empirical_log_loss"],
+                    color=color,
                 ),
-                (
+                _comparison(
                     "Normalized log-wait MAE ↓",
-                    _number(report["fitted_log_wait_mae"]),
-                    _number(report["empirical_log_wait_mae"]),
+                    report["fitted_log_wait_mae"],
+                    report["empirical_log_wait_mae"],
+                    color=color,
                 ),
             ],
         ),
@@ -118,28 +180,24 @@ def training_report(report: dict) -> str:
                 f"· {validation['prefixes']:,} prefixes · {validation['timed_prefixes']:,} timed",
                 ("Metric", "Model", "Empirical"),
                 [
-                    (
+                    _comparison(
                         "Activity log loss ↓",
-                        _number(fitted["activity_log_loss"]),
-                        _number(empirical["activity_log_loss"]),
+                        fitted["activity_log_loss"],
+                        empirical["activity_log_loss"],
+                        color=color,
                     ),
-                    (
+                    _comparison(
                         "Normalized log-wait MAE ↓",
-                        _number(fitted["log_wait_mae"]),
-                        _number(empirical["log_wait_mae"]),
+                        fitted["log_wait_mae"],
+                        empirical["log_wait_mae"],
+                        color=color,
                     ),
-                    (
+                    _comparison(
                         "Case edit similarity ↑",
-                        _percent(
-                            1 - fitted["completion_edit_loss"]
-                            if fitted["completion_edit_loss"] is not None
-                            else None
-                        ),
-                        _percent(
-                            1 - empirical["completion_edit_loss"]
-                            if empirical["completion_edit_loss"] is not None
-                            else None
-                        ),
+                        fitted["completion_edit_loss"],
+                        empirical["completion_edit_loss"],
+                        color=color,
+                        display=_edit_similarity,
                     ),
                 ],
             )
@@ -148,12 +206,16 @@ def training_report(report: dict) -> str:
             diagnostics["features"],
             key=lambda row: -max(abs(value or 0) for value in row["benefit"].values()),
         )
+        strongest_features = _best_effects(features)
         sections.append(
             _table(
                 "Feature importance · validation change when muting one learned feature",
                 ("Feature", "Activity loss Δ", "Log-wait MAE Δ", "Case edit Δ"),
                 [
-                    (_feature_name(row["feature"]), *_effect(row["benefit"]))
+                    (
+                        _feature_name(row["feature"]),
+                        *_effect(row["benefit"], strongest_features, color=color),
+                    )
                     for row in features
                 ],
             )
@@ -190,6 +252,7 @@ def training_report(report: dict) -> str:
                 ],
             )
         )
+        strongest_logs = _best_effects(diagnostics["logs"])
         sections.append(
             _table(
                 "Log contribution · validation change after refitting without that log",
@@ -213,10 +276,14 @@ def training_report(report: dict) -> str:
                         row["variable_activity_features"],
                         row["variable_wait_features"],
                         row["other_validation_logs"],
-                        *_effect(row["benefit"]),
-                        {True: "ok", False: "unfinished", None: "n/a"}[
-                            row["refit_converged"]
-                        ],
+                        *_effect(row["benefit"], strongest_logs, color=color),
+                        "n/a"
+                        if row["refit_converged"] is None
+                        else _paint(
+                            "ok" if row["refit_converged"] else "unfinished",
+                            color=color,
+                            good=row["refit_converged"],
+                        ),
                     )
                     for row in diagnostics["logs"]
                 ],
@@ -231,7 +298,7 @@ def training_report(report: dict) -> str:
     return "\n\n".join(sections)
 
 
-def testing_report(report: dict) -> str:
+def testing_report(report: dict, *, color: bool = False) -> str:
     next_event, completion, latency = (
         report["next_event"],
         report["completion"],
@@ -255,20 +322,26 @@ def testing_report(report: dict) -> str:
             "Next-event quality",
             ("Metric", "Model", "Empirical"),
             [
-                (
+                _comparison(
                     "Activity accuracy ↑",
-                    _percent(next_event["accuracy"]),
-                    _percent(next_event["empirical_accuracy"]),
+                    next_event["accuracy"],
+                    next_event["empirical_accuracy"],
+                    color=color,
+                    higher=True,
+                    display=_percent,
                 ),
-                (
+                _comparison(
                     "Activity log loss ↓",
-                    _number(next_event["log_loss"]),
-                    _number(next_event["empirical_log_loss"]),
+                    next_event["log_loss"],
+                    next_event["empirical_log_loss"],
+                    color=color,
                 ),
-                (
+                _comparison(
                     "Conditional wait MAE ↓",
-                    _duration(next_event["wait_mae_seconds"]),
-                    _duration(next_event["empirical_wait_mae_seconds"]),
+                    next_event["wait_mae_seconds"],
+                    next_event["empirical_wait_mae_seconds"],
+                    color=color,
+                    display=_duration,
                 ),
             ],
         ),
@@ -280,7 +353,10 @@ def testing_report(report: dict) -> str:
                 ("Exact accuracy", _percent(completion["exact_accuracy"])),
                 ("Mean edit similarity", _percent(completion["mean_edit_similarity"])),
                 *(
-                    (f"Stops · {reason.replace('_', ' ')}", f"{count:,}")
+                    (
+                        f"Stops · {reason.replace('_', ' ')}",
+                        _paint(f"{count:,}", color=color, good=reason == "end"),
+                    )
                     for reason, count in sorted(completion["stops"].items())
                 ),
             ],

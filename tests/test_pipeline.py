@@ -45,6 +45,8 @@ def test_train_on_one_file_and_predict_an_unseen_file(tmp_path, capsys):
                 "2",
                 "--output",
                 str(train_report),
+                "--color",
+                "always",
             ],
             root=tmp_path,
         )
@@ -59,6 +61,7 @@ def test_train_on_one_file_and_predict_an_unseen_file(tmp_path, capsys):
     assert "Feature importance" in training.out
     assert "Feature training evidence" in training.out
     assert "Log contribution" in training.out
+    assert "\x1b[1;32m" in training.out
     assert "Preparing training logs" in training.err and "1/1" in training.err
     assert "source.xes:" in training.err and "training queries" in training.err
     assert "Fitting model" in training.err
@@ -78,6 +81,8 @@ def test_train_on_one_file_and_predict_an_unseen_file(tmp_path, capsys):
                 "1",
                 "--format",
                 "json",
+                "--color",
+                "always",
             ],
             root=tmp_path,
         )
@@ -85,6 +90,7 @@ def test_train_on_one_file_and_predict_an_unseen_file(tmp_path, capsys):
     )
     evaluation = capsys.readouterr()
     report = json.loads(evaluation.out)
+    assert "\x1b[" not in evaluation.out
     assert "Scoring query cases" in evaluation.err and "1/1" in evaluation.err
     assert report["support_cases"] == 2 and report["query_cases"] == 1
     assert report["next_event"]["prefixes"] == 4
@@ -103,6 +109,7 @@ def test_train_on_one_file_and_predict_an_unseen_file(tmp_path, capsys):
     table = capsys.readouterr()
     assert "Next-event quality" in table.out and "Whole-case completion" in table.out
     assert "Conditional wait MAE" in table.out and not table.err
+    assert "\x1b[" not in table.out
     assert json.loads(test_report.read_text())["query_cases"] == 3
     with pytest.raises(SystemExit) as failure:
         main(

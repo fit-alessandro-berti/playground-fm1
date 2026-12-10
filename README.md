@@ -33,6 +33,8 @@ The test tables include next-activity accuracy and log loss, candidate coverage,
 
 Both commands print tables by default. Use `--format json` for JSON on stdout or `--output report.json` to save the JSON alongside the terminal report. Progress bars and training messages go to stderr. Use `--no-progress` to hide the bars.
 
+Terminal tables use green for better results and positive diagnostic effects, and red for worse results and negative effects. Bold highlights comparison winners and the strongest positive effects per metric. Tied comparisons and unavailable values stay plain. Use `--color always` to retain color in redirected tables or `--color never` for plain output. Automatic coloring honors `NO_COLOR`.
+
 ## Training diagnostics
 
 After fitting, training samples up to 16 held-out query cases per log and builds context from earlier cases. Each validation log gets equal weight. Use `--validation-cases` to change the sample size, with zero to use every held-out case. Use `--no-diagnostics` for a fitting-only run.

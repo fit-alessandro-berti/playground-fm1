@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from time import perf_counter
@@ -100,6 +101,12 @@ def _parser(root: Path) -> argparse.ArgumentParser:
             choices=("table", "json"),
             default="table",
             help="Format for the summary printed to stdout",
+        )
+        command.add_argument(
+            "--color",
+            choices=("auto", "always", "never"),
+            default="auto",
+            help="When to color table metrics",
         )
         command.add_argument(
             "--output", type=Path, help="Also write the JSON report to a file"
@@ -274,11 +281,14 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
         if args.format == "json":
             print(result, end="")
         else:
-            print(
-                training_report(report)
-                if args.command == "train"
-                else testing_report(report)
+            color = args.color == "always" or (
+                args.color == "auto"
+                and sys.stdout.isatty()
+                and not os.getenv("NO_COLOR")
+                and os.getenv("TERM") != "dumb"
             )
+            render = training_report if args.command == "train" else testing_report
+            print(render(report, color=color))
     except (
         OSError,
         KeyError,
