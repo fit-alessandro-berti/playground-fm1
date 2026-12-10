@@ -10,6 +10,7 @@ from time import perf_counter
 from xml.etree.ElementTree import ParseError
 
 import numpy as np
+from tqdm import tqdm
 
 from .context import Context
 from .episodes import partition, test_episode, training_episodes
@@ -87,6 +88,9 @@ def _parser(root: Path) -> argparse.ArgumentParser:
             "--source-timezone", help="IANA timezone for offset-free XES timestamps"
         )
         command.add_argument("--seed", type=int, default=0)
+        command.add_argument(
+            "--no-progress", action="store_true", help="Hide progress bars"
+        )
     return parser
 
 
@@ -101,36 +105,53 @@ def _train(args: argparse.Namespace) -> dict:
     excluded = {dataset_key(name) for name in args.exclude_log}
     if unknown := excluded - {dataset_key(path) for path in paths}:
         raise ValueError(f"Unknown excluded logs: {', '.join(sorted(unknown))}")
+    paths = [path for path in paths if dataset_key(path) not in excluded]
     if args.prefixes_per_case < 1:
         raise ValueError("The number of training prefixes per case must be positive")
     data = Episodes()
     start = perf_counter()
     logs = episode_count = 0
-    for path in paths:
-        if dataset_key(path) in excluded:
-            continue
-        log = load_xes(path, source_timezone=args.source_timezone)
-        earlier, _ = partition(log, HISTORY_FRACTION)
-        before = data.count
-        for episode in training_episodes(
-            earlier,
-            repeats=args.episodes_per_log,
-            support_size=args.support_size,
-            query_size=args.queries_per_episode,
-            rng=np.random.default_rng(args.seed),
-        ):
-            context = Context(episode.support)
-            data.add(context, episode.queries, max_prefixes=args.prefixes_per_case)
-            episode_count += 1
-        if data.count > before:
-            logs += 1
-            print(
-                f"{path.name}: {data.count - before:,} training queries",
-                file=sys.stderr,
-            )
-        else:
-            print(f"{path.name}: fewer than two training cases", file=sys.stderr)
-    model, metrics = data.fit(regularization=args.regularization)
+    with tqdm(
+        paths,
+        desc="Preparing training logs",
+        unit="log",
+        file=sys.stderr,
+        disable=args.no_progress,
+    ) as progress:
+        for path in progress:
+            log = load_xes(path, source_timezone=args.source_timezone)
+            earlier, _ = partition(log, HISTORY_FRACTION)
+            before = data.count
+            for episode in training_episodes(
+                earlier,
+                repeats=args.episodes_per_log,
+                support_size=args.support_size,
+                query_size=args.queries_per_episode,
+                rng=np.random.default_rng(args.seed),
+            ):
+                context = Context(episode.support)
+                data.add(context, episode.queries, max_prefixes=args.prefixes_per_case)
+                episode_count += 1
+            if data.count > before:
+                logs += 1
+                progress.write(
+                    f"{path.name}: {data.count - before:,} training queries",
+                    file=sys.stderr,
+                )
+            else:
+                progress.write(
+                    f"{path.name}: fewer than two training cases", file=sys.stderr
+                )
+    with tqdm(
+        desc="Fitting model",
+        unit="iter",
+        file=sys.stderr,
+        disable=args.no_progress,
+    ) as progress:
+        model, metrics = data.fit(
+            regularization=args.regularization,
+            on_iteration=None if args.no_progress else lambda _: progress.update(),
+        )
     model.save(args.model)
     return {
         "model": str(args.model),
@@ -153,18 +174,23 @@ def _test(args: argparse.Namespace) -> dict:
         support_keys=args.support_case,
         query_keys=args.query_case,
     )
-    return {
-        "log": dataset_key(args.log),
-        "clock": log.clock,
-        **evaluate(
+    with tqdm(
+        total=len(episode.queries),
+        desc="Scoring query cases",
+        unit="case",
+        file=sys.stderr,
+        disable=args.no_progress,
+    ) as progress:
+        metrics = evaluate(
             model,
             episode,
             max_prefixes=args.prefixes_per_case,
             prefix_events=args.prefix_events,
             max_events=args.max_events,
             show_cases=bool(args.query_case),
-        ),
-    }
+            on_case_done=None if args.no_progress else progress.update,
+        )
+    return {"log": dataset_key(args.log), "clock": log.clock, **metrics}
 
 
 def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:

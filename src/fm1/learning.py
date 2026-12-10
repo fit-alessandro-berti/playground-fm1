@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -63,7 +63,10 @@ class Episodes:
                     cursor.push(activity, wait)
 
     def fit(
-        self, *, regularization: float = 0.03
+        self,
+        *,
+        regularization: float = 0.03,
+        on_iteration: Callable[[np.ndarray], None] | None = None,
     ) -> tuple[Model, dict[str, int | float]]:
         if not self.count:
             raise ValueError("No training prefixes. Supply logs with multiple cases")
@@ -99,6 +102,7 @@ class Episodes:
                 initial,
                 jac=True,
                 method="L-BFGS-B",
+                callback=on_iteration,
                 options={"maxiter": 100, "ftol": 1e-9},
             )
             if not np.isfinite(result.fun) or result.fun > initial_loss + 1e-8:

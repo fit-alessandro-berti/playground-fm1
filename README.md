@@ -31,6 +31,8 @@ python test.py event_logs/00001_o2c.xes.gz \
 
 The test report includes next-activity accuracy and log loss, candidate coverage, conditional wait error, and whole-case completion accuracy and edit similarity. It compares next-event metrics with the context-only empirical baseline. Use `--output` to save the JSON report.
 
+Training shows progress through the logs and fitting iterations. Testing shows progress through query cases. Both write progress to stderr so stdout stays readable as JSON. Use `--no-progress` to hide the bars.
+
 ## How it works
 
 The context built from the supplied cases provides activity candidates and counts at several levels, including exact prefixes, recent transitions, and process-wide frequencies. For each candidate, the model sees numeric features such as relative frequency, repeated-activity patterns, progress against observed case lengths, and typical waits. Activity names serve as local equality keys. The fitted coefficients apply to new candidates assembled from new cases, and inference uses a bounded shortlist and small vector operations. An unnamed outcome accounts for activity outside that shortlist.

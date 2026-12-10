@@ -47,9 +47,13 @@ def test_train_on_one_file_and_predict_an_unseen_file(tmp_path, capsys):
         )
         == 0
     )
-    trained = json.loads(capsys.readouterr().out)
+    training = capsys.readouterr()
+    trained = json.loads(training.out)
     assert trained["training_logs"] == 1
     assert trained["training_episodes"] == 2
+    assert "Preparing training logs" in training.err and "1/1" in training.err
+    assert "source.xes:" in training.err and "training queries" in training.err
+    assert "Fitting model" in training.err
 
     assert (
         main(
@@ -69,7 +73,9 @@ def test_train_on_one_file_and_predict_an_unseen_file(tmp_path, capsys):
         )
         == 0
     )
-    report = json.loads(capsys.readouterr().out)
+    evaluation = capsys.readouterr()
+    report = json.loads(evaluation.out)
+    assert "Scoring query cases" in evaluation.err and "1/1" in evaluation.err
     assert report["support_cases"] == 2 and report["query_cases"] == 1
     assert report["next_event"]["prefixes"] == 4
     assert report["next_event"]["accuracy"] == 1

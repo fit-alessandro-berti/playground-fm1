@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from collections.abc import Callable
 from time import perf_counter
 
 from .cases import Case, Special
@@ -34,6 +35,7 @@ def evaluate(
     prefix_events: int = 0,
     max_events: int = 64,
     show_cases: bool = False,
+    on_case_done: Callable[[], None] | None = None,
 ) -> dict:
     if prefix_events < 0 or max_events < 1:
         raise ValueError(
@@ -107,6 +109,8 @@ def evaluate(
                     "stop": completion.status,
                 }
             )
+        if on_case_done is not None:
+            on_case_done()
     count = len(episode.queries)
     return {
         "support_cases": len(episode.support),

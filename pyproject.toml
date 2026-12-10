@@ -8,7 +8,14 @@ version = "0.2.0"
 description = "Vocabulary-independent case prediction for XES event logs"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["numpy>=1.24", "scipy>=1.10", "scikit-learn>=1.4", "threadpoolctl>=3.1", "tzdata>=2024.1"]
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "scikit-learn>=1.4",
+    "threadpoolctl>=3.1",
+    "tqdm>=4.66",
+    "tzdata>=2024.1",
+]
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
