@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Mapping, TypeAlias
+from typing import TypeAlias
 
 
 class Marker(str, Enum):
@@ -45,10 +46,15 @@ class Event:
     event_id: str | tuple[str, str, int]
     time_valid: bool = True
     local_time: datetime | None = None
+    source_sequence: int | None = None
 
     @property
-    def order(self) -> tuple[datetime, int]:
-        return self.time, self.ordinal
+    def order(self) -> tuple[datetime, int, int]:
+        return (
+            self.time,
+            self.ordinal if self.source_sequence is None else self.source_sequence,
+            self.ordinal,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,9 +80,14 @@ class Case:
     def context_available_at(self) -> datetime | None:
         if self.closure is None:
             return None
-        return max(self.closure.available_at, max(
-            (event.available_at for event in self.events), default=self.closure.time,
-        ))
+        return max(
+            self.closure.time,
+            self.closure.available_at,
+            max(
+                (event.available_at for event in self.events),
+                default=self.closure.time,
+            ),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,10 +131,14 @@ class Query:
     def at_start(cls, case: Case, cutoff: datetime | None = None) -> Query:
         """Take a verified START watermark before events tied with initiation."""
         cutoff = cutoff if cutoff is not None else case.start
-        if cutoff is None or cutoff != case.start or (
-            case.start_known_at is None or case.start_known_at > cutoff
+        if (
+            cutoff is None
+            or cutoff != case.start
+            or (case.start_known_at is None or case.start_known_at > cutoff)
         ):
-            raise ValueError("A START watermark requires a verified start visible at initiation")
+            raise ValueError(
+                "A START watermark requires a verified start visible at initiation"
+            )
         query = cls.from_case(case, cutoff)
         if any(event.time < cutoff for event in query.events):
             raise ValueError("A START watermark cannot follow observed events")
@@ -131,23 +146,71 @@ class Query:
 
     @classmethod
     def from_case(
-        cls, case: Case, cutoff: datetime, *, ordinal: int | None = None,
+        cls,
+        case: Case,
+        cutoff: datetime,
+        *,
+        ordinal: int | None = None,
         complete_cutoff: bool = True,
     ) -> Query:
         reference = case.events[0].time if case.events else case.start
         if reference is None and case.closure:
             reference = case.closure.time
-        if reference is not None and (reference.tzinfo is None) != (cutoff.tzinfo is None):
-            raise ValueError("Cutoff and event times must use the same clock")
-        if ordinal is not None and not any(
-            event.ordinal == ordinal and event.time == cutoff and event.available_at <= cutoff
-            for event in case.events
+        if reference is not None and (reference.tzinfo is None) != (
+            cutoff.tzinfo is None
         ):
-            raise ValueError("The ordinal must identify a visible event at the cutoff")
-        events = tuple(event for event in case.events if (
-            event.available_at <= cutoff
-            and (event.time < cutoff or (
-                event.time == cutoff and (ordinal is None or event.ordinal <= ordinal)
-            ))
-        ))
+            raise ValueError("Cutoff and event times must use the same clock")
+        watermark = None
+        if ordinal is not None:
+            watermark = next(
+                (
+                    event.order
+                    for event in case.events
+                    if (
+                        event.ordinal == ordinal
+                        and event.time == cutoff
+                        and event.available_at <= cutoff
+                    )
+                ),
+                None,
+            )
+            if watermark is None:
+                raise ValueError(
+                    "The ordinal must identify a visible event at the cutoff"
+                )
+        events = tuple(
+            event
+            for event in case.events
+            if (
+                event.available_at <= cutoff
+                and (
+                    event.time < cutoff
+                    or (
+                        event.time == cutoff
+                        and (watermark is None or event.order <= watermark)
+                    )
+                )
+            )
+        )
         return cls(case, cutoff, events, ordinal, complete_cutoff)
+
+
+def event_rows(log: Log) -> Iterator[dict[str, object]]:
+    """Yield flattened event rows with canonical columns and scoped raw data."""
+    for case in log.cases.values():
+        for event in case.events:
+            yield {
+                "process_key": log.process_key,
+                "case:concept:name": case.key,
+                "concept:name": event.activity[0],
+                "activity_key": event.activity,
+                "time:timestamp": event.time,
+                "available_at": event.available_at,
+                "ordinal": event.ordinal,
+                "source_sequence": event.source_sequence,
+                "event_id": event.event_id,
+                "time_valid": event.time_valid,
+                "event_attributes": event.attributes,
+                "trace_attributes": case.attributes,
+                "trace_known_from": case.known_from,
+            }

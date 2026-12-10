@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from dataclasses import dataclass
-import math
 from weakref import WeakKeyDictionary
 
 import numpy as np
@@ -18,8 +18,12 @@ from ..prefix import Prefix, ngram_key
 from ..records import Query, Token
 
 
-def _features(prefix: Prefix, snapshot: Snapshot, timing: bool, business: bool) -> dict[str, float]:
-    features = {f"gram:{key}": math.log1p(value) for key, value in prefix.ngrams.items()}
+def _features(
+    prefix: Prefix, snapshot: Snapshot, timing: bool, business: bool
+) -> dict[str, float]:
+    features = {
+        f"gram:{key}": math.log1p(value) for key, value in prefix.ngrams.items()
+    }
     for i, token in enumerate(prefix.recent):
         features[f"position:{i}:{ngram_key(token)}"] = 1.0
     features["progress"] = prefix.progress
@@ -30,7 +34,9 @@ def _features(prefix: Prefix, snapshot: Snapshot, timing: bool, business: bool) 
                 features[f"gap:{i}"] = math.log1p(gap / snapshot.scale)
                 features[f"gap:{i}:present"] = 1.0
         if prefix.age is not None:
-            features[f"age:{prefix.age_anchor}"] = math.log1p(prefix.age / snapshot.scale)
+            features[f"age:{prefix.age_anchor}"] = math.log1p(
+                prefix.age / snapshot.scale
+            )
             features[f"age:{prefix.age_anchor}:present"] = 1.0
         if prefix.calendar:
             features["calendar:sin"], features["calendar:cos"] = prefix.calendar
@@ -47,7 +53,9 @@ def _features(prefix: Prefix, snapshot: Snapshot, timing: bool, business: bool) 
                 transformed = _transformed(value.value, spec)
                 if scale and transformed is not None:
                     center, spread = scale
-                    features[field] = max(-3.0, min(3.0, (transformed - center) / spread))
+                    features[field] = max(
+                        -3.0, min(3.0, (transformed - center) / spread)
+                    )
             else:
                 features[field + ":" + repr(value.value)] = 1.0
     return features
@@ -66,6 +74,7 @@ class _Fit:
 
 class TreeForecaster(Forecaster):
     """Reweight empirical joint waits using class probabilities and log-wait regression."""
+
     def __init__(self, index, *, seed: int = 0, trees: int = 24, **options):
         super().__init__(index, estimator="suffix", **options)
         if trees < 1:
@@ -98,18 +107,36 @@ class TreeForecaster(Forecaster):
         vectorizer = DictVectorizer()
         matrix = vectorizer.fit_transform(rows)
         classifier = RandomForestClassifier(
-            n_estimators=self.trees, random_state=self.seed, max_depth=12,
+            n_estimators=self.trees,
+            random_state=self.seed,
+            max_depth=12,
         ).fit(matrix, targets, sample_weight=[case_weights[i] for i in indexes])
         wait_vectorizer = None
         regressor = None
         if waits:
             wait_vectorizer = DictVectorizer()
             regressor = RandomForestRegressor(
-                n_estimators=self.trees, random_state=self.seed, max_depth=12,
-            ).fit(wait_vectorizer.fit_transform(wait_rows), waits, sample_weight=wait_weights)
-        return _Fit(vectorizer, classifier, wait_vectorizer, regressor, case_weights, labels, groups)
+                n_estimators=self.trees,
+                random_state=self.seed,
+                max_depth=12,
+            ).fit(
+                wait_vectorizer.fit_transform(wait_rows),
+                waits,
+                sample_weight=wait_weights,
+            )
+        return _Fit(
+            vectorizer,
+            classifier,
+            wait_vectorizer,
+            regressor,
+            case_weights,
+            labels,
+            groups,
+        )
 
-    def _weights(self, prefix: Prefix, snapshot: Snapshot, query: Query) -> dict[int, float]:
+    def _weights(
+        self, prefix: Prefix, snapshot: Snapshot, query: Query
+    ) -> dict[int, float]:
         started = bool(prefix.count)
         if not (snapshot.observed if started else snapshot.starts):
             return {}
@@ -118,9 +145,13 @@ class TreeForecaster(Forecaster):
             fits[started] = self._fit(snapshot, started)
         fit = fits[started]
         features = _features(prefix, snapshot, self.timing, self.business)
-        probabilities = fit.classifier.predict_proba(fit.vectorizer.transform([features]))[0]
+        probabilities = fit.classifier.predict_proba(
+            fit.vectorizer.transform([features])
+        )[0]
         if fit.regressor is not None:
-            class_rows = [{**features, "target:" + ngram_key(label): 1.0} for label in fit.labels]
+            class_rows = [
+                {**features, "target:" + ngram_key(label): 1.0} for label in fit.labels
+            ]
             centers = fit.regressor.predict(fit.wait_vectorizer.transform(class_rows))
         else:
             centers = np.zeros(len(fit.labels))
@@ -132,10 +163,16 @@ class TreeForecaster(Forecaster):
             group = {}
             for i in fit.groups[label]:
                 delay = snapshot.rows[i].delay
-                proximity = 1.0 if delay is None else math.exp(-abs(
-                    math.log1p(delay / snapshot.scale) - centers[class_index]
-                ))
+                proximity = (
+                    1.0
+                    if delay is None
+                    else math.exp(
+                        -abs(math.log1p(delay / snapshot.scale) - centers[class_index])
+                    )
+                )
                 group[i] = fit.case_weights[i] * proximity
             total = sum(group.values())
-            weights.update({i: probability * weight / total for i, weight in group.items()})
+            weights.update(
+                {i: probability * weight / total for i, weight in group.items()}
+            )
         return weights

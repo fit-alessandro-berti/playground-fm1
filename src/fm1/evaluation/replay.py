@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Collection, Literal
+from typing import Literal
 
 from ..prefix import seconds
 from ..records import Case, Log, Marker, Query, Token
@@ -28,8 +29,11 @@ def _begin(case: Case) -> datetime | None:
 def case_split(log: Log, history_fraction: float = 0.7) -> CaseSplit:
     if not 0 < history_fraction < 1:
         raise ValueError("History fraction must be between zero and one")
-    cases = [(begin, case.key, case) for case in log.cases.values()
-             if (begin := _begin(case)) is not None]
+    cases = [
+        (begin, case.key, case)
+        for case in log.cases.values()
+        if (begin := _begin(case)) is not None
+    ]
     cases.sort(key=lambda entry: (entry[0], entry[1]))
     complete = [entry for entry in cases if entry[2].closure is not None]
     if len(complete) < 2:
@@ -37,7 +41,9 @@ def case_split(log: Log, history_fraction: float = 0.7) -> CaseSplit:
     chosen = min(len(complete) - 1, max(1, int(len(complete) * history_fraction)))
     evaluation = tuple(key for _, key, _ in complete[chosen:])
     held_out = set(evaluation)
-    return CaseSplit(tuple(key for _, key, _ in cases if key not in held_out), evaluation)
+    return CaseSplit(
+        tuple(key for _, key, _ in cases if key not in held_out), evaluation
+    )
 
 
 def distributed(size: int, maximum: int | None) -> tuple[int, ...]:
@@ -65,7 +71,11 @@ class ReplayPoint:
     def suffix(self, horizon: float) -> tuple[Token, ...]:
         case = self.query.case
         end = self.query.cutoff + timedelta(seconds=horizon)
-        result = [event.activity for event in case.events[self.target_index:] if event.time <= end]
+        result = [
+            event.activity
+            for event in case.events[self.target_index :]
+            if event.time <= end
+        ]
         if case.closure.time <= end:
             result.append(Marker.END)
         return tuple(result)
@@ -78,13 +88,20 @@ def _point(case: Case, query: Query, kind: Mode, index: int) -> ReplayPoint:
     if last:
         supported &= last.time_valid
     else:
-        supported &= case.start_known_at is not None and case.start_known_at <= query.cutoff
+        supported &= (
+            case.start_known_at is not None and case.start_known_at <= query.cutoff
+        )
     wait = seconds(query.cutoff, first.time if first else case.closure.time, supported)
-    return ReplayPoint(query, kind, first.activity if first else Marker.END, wait, index)
+    return ReplayPoint(
+        query, kind, first.activity if first else Marker.END, wait, index
+    )
 
 
 def replay_points(
-    log: Log, keys: Collection[str], *, anchors_per_case: int | None = None,
+    log: Log,
+    keys: Collection[str],
+    *,
+    anchors_per_case: int | None = None,
     modes: Collection[Mode] = MODES,
 ) -> tuple[ReplayPoint, ...]:
     if not set(modes) <= set(MODES):
@@ -97,10 +114,15 @@ def replay_points(
         events = case.events
         if "start" in modes:
             first = events[0].time if events else case.closure.time
-            cutoff = max(case.start, case.start_known_at) if (
-                case.start is not None and case.start_known_at is not None
-                and max(case.start, case.start_known_at) <= first
-            ) else first - timedelta(microseconds=1)
+            cutoff = (
+                max(case.start, case.start_known_at)
+                if (
+                    case.start is not None
+                    and case.start_known_at is not None
+                    and max(case.start, case.start_known_at) <= first
+                )
+                else first - timedelta(microseconds=1)
+            )
             query = Query.from_case(case, cutoff)
             if not query.events:
                 points.append(_point(case, query, "start", 0))
@@ -128,7 +150,14 @@ def replay_points(
                 if event.time < cutoff < next_time:
                     query = Query.from_case(case, cutoff)
                     points.append(_point(case, query, "idle", end))
-    return tuple(sorted(points, key=lambda point: (
-        point.query.cutoff, point.query.case.key, point.mode,
-        point.query.ordinal if point.query.ordinal is not None else -1,
-    )))
+    return tuple(
+        sorted(
+            points,
+            key=lambda point: (
+                point.query.cutoff,
+                point.query.case.key,
+                point.mode,
+                point.query.ordinal if point.query.ordinal is not None else -1,
+            ),
+        )
+    )

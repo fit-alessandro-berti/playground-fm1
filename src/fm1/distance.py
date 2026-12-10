@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
 
 from .business import Gower
 from .prefix import Prefix
@@ -32,9 +32,12 @@ def _timing(a: Prefix, b: Prefix, scale: float) -> tuple[float | None, float]:
     pairs = list(zip(a.gaps, b.gaps))
     if a.age_anchor == b.age_anchor:
         pairs.append((a.age, b.age))
+    elif a.age is not None:
+        pairs.append((a.age, None))
     compared = [
         abs(math.log1p(x / scale) - math.log1p(y / scale))
-        for x, y in pairs if x is not None and y is not None
+        for x, y in pairs
+        if x is not None and y is not None
     ]
     numerator = min(1.0, sum(compared) / (2 * len(compared))) if compared else 0.0
     comparable_groups = int(bool(compared))
@@ -46,12 +49,18 @@ def _timing(a: Prefix, b: Prefix, scale: float) -> tuple[float | None, float]:
             numerator += math.dist(a.calendar, b.calendar) / 2
             shared += 1
             comparable_groups += 1
-    return (numerator / comparable_groups if comparable_groups else None,
-            shared / available if available else 0.0)
+    return (
+        numerator / comparable_groups if comparable_groups else None,
+        shared / available if available else 0.0,
+    )
 
 
 def prefix_distance(
-    a: Prefix, b: Prefix, scale: float, *, timing: bool = True,
+    a: Prefix,
+    b: Prefix,
+    scale: float,
+    *,
+    timing: bool = True,
     business: Gower | None = None,
 ) -> Distance:
     if a.process_key != b.process_key:
@@ -72,8 +81,10 @@ def prefix_distance(
             covered += 0.25 * coverage
     if business is not None and business.specs:
         value, coverage = business.compare(a.business, b.business)
-        if any(a.business.get(spec.name) and a.business[spec.name].observed
-               for spec in business.specs):
+        if any(
+            a.business.get(spec.name) and a.business[spec.name].observed
+            for spec in business.specs
+        ):
             expected += 0.20
         if value is not None:
             numerator += 0.20 * value

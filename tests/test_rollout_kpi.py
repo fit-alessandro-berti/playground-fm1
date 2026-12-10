@@ -3,6 +3,7 @@ from dataclasses import replace
 from math import inf
 
 import pytest
+from test_prefix_forecast import at, make_case, make_log
 
 from fm1 import Marker, Query
 from fm1.anomaly import calibrate, delay_score, event_score
@@ -12,38 +13,51 @@ from fm1.kpi import DeadlineRule, compare_scenario, predicted_kpis
 from fm1.records import Attribute
 from fm1.rollout import RolloutConfig, Scenario, Simulator, rescale_wait
 
-from test_prefix_forecast import at, make_case, make_log
-
 
 def test_sampled_first_joint_steps_and_order():
     past = [make_case("a", ("A", 0), ("B", 3)), make_case("b", ("A", 1), ("C", 6))]
     case = make_case("query", ("A", 100), ("D", 120))
     query = Query.from_case(case, at(100), ordinal=0)
     model = Forecaster(PrefixIndex(make_log(*past)), estimator="suffix_replay")
-    result = Simulator(model).run(query, RolloutConfig(paths=1500, max_events=5, seed=2))
+    result = Simulator(model).run(
+        query, RolloutConfig(paths=1500, max_events=5, seed=2)
+    )
     expected = Counter()
     for sample in result.first.samples:
         expected[sample.activity, sample.wait] += sample.probability
-    counts = Counter((path.suffix[0].activity, path.suffix[0].wait) for path in result.paths)
+    counts = Counter(
+        (path.suffix[0].activity, path.suffix[0].wait) for path in result.paths
+    )
     for step, probability in expected.items():
         assert counts[step] / len(result.paths) == pytest.approx(probability, abs=0.04)
     assert result.completion_probability == 1
-    assert all([event.time for event in path.suffix] == sorted(event.time for event in path.suffix)
-               for path in result.paths)
+    assert all(
+        [event.time for event in path.suffix]
+        == sorted(event.time for event in path.suffix)
+        for path in result.paths
+    )
     assert all(path.suffix[-1].activity == Marker.END for path in result.paths)
 
 
 def test_kpi_censoring_and_controlled_scenario():
     history = make_case("past", ("B", 5), start=0)
     case = make_case("query", ("A", 200), start=100)
-    case = replace(case, attributes={"sla": Attribute("trace", "sla", "int", 8)},
-                   known_from={"sla": at(100)})
+    case = replace(
+        case,
+        attributes={"sla": Attribute("trace", "sla", "int", 8)},
+        known_from={"sla": at(100)},
+    )
     query = Query.from_case(case, at(100))
-    sim = Simulator(Forecaster(PrefixIndex(make_log(history)), estimator="suffix_replay"))
+    sim = Simulator(
+        Forecaster(PrefixIndex(make_log(history)), estimator="suffix_replay")
+    )
     sla = DeadlineRule("sla", "verified_start", seconds_per_unit=1)
     result = compare_scenario(
-        sim, query, Scenario("double wait", rule=rescale_wait(2)),
-        config=RolloutConfig(paths=10, seed=0), deadline=sla,
+        sim,
+        query,
+        Scenario("double wait", rule=rescale_wait(2)),
+        config=RolloutConfig(paths=10, seed=0),
+        deadline=sla,
     )
     assert result.baseline_kpis.on_time_bounds == (1, 1)
     assert result.scenario_kpis.on_time_bounds == (0, 0)
@@ -73,3 +87,23 @@ def test_anomaly_sources_and_unsupported_labels():
     ongoing = delay_score(idle)
     assert ongoing.ongoing_score == inf
     assert calibrate([[regular]]).flags(altered) == ("timing",)
+
+
+def test_rollout_never_reveals_actual_future_trace_values():
+    from fm1 import Encoder, FieldSpec
+
+    history = make_case("past", ("B", 5), ("C", 10), start=0)
+    case = make_case("query", ("A", 200), start=100)
+    case = replace(
+        case,
+        attributes={"secret": Attribute("trace", "secret", "int", 99)},
+        known_from={"secret": at(103)},
+    )
+    spec = FieldSpec("trace", "secret", "number", required_in_rollout=True)
+    query = Query.at_start(case)
+    model = Forecaster(
+        PrefixIndex(make_log(history), Encoder([spec])), estimator="suffix_replay"
+    )
+    result = Simulator(model).run(query, RolloutConfig(paths=2, seed=2))
+    assert result.stops == {"missing_inputs": 2}
+    assert [path.suffix[0].activity for path in result.paths] == [("B",), ("B",)]

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import timedelta
-import math
 
 import numpy as np
 
@@ -70,7 +70,9 @@ class Metrics:
             self.interval_width.append(timing.upper - timing.lower)
         conditional = forecast.wait_interval(target)
         if conditional is not None:
-            self.conditional_wait_errors.append(abs(conditional.median - observation.wait))
+            self.conditional_wait_errors.append(
+                abs(conditional.median - observation.wait)
+            )
 
     def result(self) -> dict:
         return {
@@ -81,12 +83,16 @@ class Metrics:
             "no_context_label_count": self.absent_context_count,
             "idle_fallback_count": self.fallback_count,
             "accuracy_all": _ratio(self.correct, self.count),
-            "accuracy_context_supported": _ratio(self.supported_correct, len(self.losses)),
+            "accuracy_context_supported": _ratio(
+                self.supported_correct, len(self.losses)
+            ),
             "log_loss_context_supported": _mean(self.losses),
             "log_loss_all_clipped_at_1e-15": _mean(self.all_losses),
             "wait_targets": self.timing_target_count,
             "wait_forecasts": len(self.wait_errors),
-            "wait_forecast_coverage": _ratio(len(self.wait_errors), self.timing_target_count),
+            "wait_forecast_coverage": _ratio(
+                len(self.wait_errors), self.timing_target_count
+            ),
             "wait_mae_seconds": _mean(self.wait_errors),
             "conditional_wait_forecasts": len(self.conditional_wait_errors),
             "conditional_wait_mae_seconds": _mean(self.conditional_wait_errors),
@@ -124,12 +130,22 @@ class RolloutMetrics:
     sla_upper: list[float] = field(default_factory=list)
     sla_interval_width: list[float] = field(default_factory=list)
 
-    def update(self, point: ReplayPoint, rollout: Rollout, *, deadline: DeadlineRule | None,
-               cost: CostRule | None) -> None:
+    def update(
+        self,
+        point: ReplayPoint,
+        rollout: Rollout,
+        *,
+        deadline: DeadlineRule | None,
+        cost: CostRule | None,
+    ) -> None:
         self.examples += 1
         suffix = point.suffix(rollout.horizon_seconds)
-        simulated = [tuple(event.activity for event in path.suffix) for path in rollout.paths]
-        self.suffix_similarities.append(_mean([1 - edit_distance(suffix, path) for path in simulated]))
+        simulated = [
+            tuple(event.activity for event in path.suffix) for path in rollout.paths
+        ]
+        self.suffix_similarities.append(
+            _mean([1 - edit_distance(suffix, path) for path in simulated])
+        )
         self.suffix_exact.append(_mean([suffix == path for path in simulated]))
         self.unresolved_shares.append(rollout.unresolved_share)
         horizon = rollout.cutoff + timedelta(seconds=rollout.horizon_seconds)
@@ -137,34 +153,53 @@ class RolloutMetrics:
         if closed.time_valid:
             end_by_horizon = closed.time <= horizon
             bounds = rollout.deadline_bounds(horizon)
-            lower, upper = sorted((float(end_by_horizon) - bound) ** 2 for bound in bounds)
+            lower, upper = sorted(
+                (float(end_by_horizon) - bound) ** 2 for bound in bounds
+            )
             self.end_prob_brier_lower.append(lower)
             self.end_prob_brier_upper.append(upper)
             if end_by_horizon:
                 self.end_recall_mass.append(bounds[0])
         else:
             end_by_horizon = False
-        reports = predicted_kpis(point.query, rollout, deadline=deadline, cost=cost,
-                                 level=rollout.first.level)
+        reports = predicted_kpis(
+            point.query,
+            rollout,
+            deadline=deadline,
+            cost=cost,
+            level=rollout.first.level,
+        )
         due = deadline.resolve(point.query) if deadline else None
         actual = actual_kpis(point.query.case, deadline=due, cost=cost)
         remaining = seconds(point.query.cutoff, closed.time, closed.time_valid)
-        if end_by_horizon and remaining is not None and reports.remaining_time is not None:
+        if (
+            end_by_horizon
+            and remaining is not None
+            and reports.remaining_time is not None
+        ):
             estimate = reports.remaining_time
             self.errors["remaining_time"].append(abs(estimate.median - remaining))
             self.interval_coverage.append(estimate.lower <= remaining <= estimate.upper)
             self.interval_width.append(estimate.upper - estimate.lower)
         if end_by_horizon:
-            for name in ("trace_duration", "verified_lead_time", "rework_count", "cost"):
+            for name in (
+                "trace_duration",
+                "verified_lead_time",
+                "rework_count",
+                "cost",
+            ):
                 predicted, observed = getattr(reports, name), getattr(actual, name)
                 if predicted is not None and observed is not None:
                     self.errors[name].append(abs(predicted.median - observed))
         if actual.on_time is not None and reports.on_time_bounds:
-            lower, upper = sorted((float(actual.on_time) - bound) ** 2
-                                  for bound in reports.on_time_bounds)
+            lower, upper = sorted(
+                (float(actual.on_time) - bound) ** 2 for bound in reports.on_time_bounds
+            )
             self.sla_lower.append(lower)
             self.sla_upper.append(upper)
-            self.sla_interval_width.append(reports.on_time_bounds[1] - reports.on_time_bounds[0])
+            self.sla_interval_width.append(
+                reports.on_time_bounds[1] - reports.on_time_bounds[0]
+            )
 
     def result(self) -> dict:
         return {
@@ -176,11 +211,22 @@ class RolloutMetrics:
             "end_targets_within_horizon": len(self.end_recall_mass),
             "end_brier_lower": _mean(self.end_prob_brier_lower),
             "end_brier_upper": _mean(self.end_prob_brier_upper),
-            "kpi_mae": {name: _mean(values) for name, values in sorted(self.errors.items())},
-            "kpi_error_counts": {name: len(values) for name, values in sorted(self.errors.items())},
+            "kpi_mae": {
+                name: _mean(values) for name, values in sorted(self.errors.items())
+            },
+            "kpi_error_counts": {
+                name: len(values) for name, values in sorted(self.errors.items())
+            },
             "remaining_time_interval_coverage": _mean(self.interval_coverage),
             "remaining_time_interval_width_seconds": _mean(self.interval_width),
             "sla_examples": len(self.sla_lower),
-            **({"sla_brier_lower": _mean(self.sla_lower), "sla_brier_upper": _mean(self.sla_upper),
-                "sla_probability_bound_width": _mean(self.sla_interval_width)} if self.sla_lower else {}),
+            **(
+                {
+                    "sla_brier_lower": _mean(self.sla_lower),
+                    "sla_brier_upper": _mean(self.sla_upper),
+                    "sla_probability_bound_width": _mean(self.sla_interval_width),
+                }
+                if self.sla_lower
+                else {}
+            ),
         }

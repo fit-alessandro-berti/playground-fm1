@@ -28,7 +28,13 @@ def _combine(operator: str, children) -> Node:
         children = tuple(dict.fromkeys(children))
     else:
         children = tuple(child for child in children if child != EMPTY)
-    return EMPTY if not children else children[0] if len(children) == 1 else Node(operator, children)
+    return (
+        EMPTY
+        if not children
+        else children[0]
+        if len(children) == 1
+        else Node(operator, children)
+    )
 
 
 def discover(sequences) -> Node:
@@ -41,32 +47,52 @@ def discover(sequences) -> Node:
     if not sequences or sequences == ((),):
         return EMPTY
     if len(sequences) == 1:
-        return _combine("sequence", (Node("activity", activity=label) for label in sequences[0]))
+        return _combine(
+            "sequence", (Node("activity", activity=label) for label in sequences[0])
+        )
     if () in sequences:
-        return _combine("choice", (EMPTY, discover(sequence for sequence in sequences if sequence)))
+        return _combine(
+            "choice", (EMPTY, discover(sequence for sequence in sequences if sequence))
+        )
 
     shared = min(map(len, sequences))
     front = 0
     while front < shared and len({sequence[front] for sequence in sequences}) == 1:
         front += 1
     back = 0
-    while back < shared - front and len({sequence[-1 - back] for sequence in sequences}) == 1:
+    while (
+        back < shared - front
+        and len({sequence[-1 - back] for sequence in sequences}) == 1
+    ):
         back += 1
     if front or back:
         first = sequences[0]
-        return _combine("sequence", (
-            discover((first[:front],)),
-            discover(sequence[front:len(sequence) - back] for sequence in sequences),
-            discover((first[len(first) - back:],)),
-        ))
+        return _combine(
+            "sequence",
+            (
+                discover((first[:front],)),
+                discover(
+                    sequence[front : len(sequence) - back] for sequence in sequences
+                ),
+                discover((first[len(first) - back :],)),
+            ),
+        )
 
     labels = set(sequences[0])
-    if len(labels) >= 2 and all(len(sequence) == len(labels) and set(sequence) == labels
-                                for sequence in sequences):
-        precedence = {pair for sequence in sequences for i, a in enumerate(sequence)
-                      for pair in ((a, b) for b in sequence[i + 1:])}
+    if len(labels) >= 2 and all(
+        len(sequence) == len(labels) and set(sequence) == labels
+        for sequence in sequences
+    ):
+        precedence = {
+            pair
+            for sequence in sequences
+            for i, a in enumerate(sequence)
+            for pair in ((a, b) for b in sequence[i + 1 :])
+        }
         if len(precedence) == len(labels) * (len(labels) - 1):
-            return _combine("parallel", (Node("activity", activity=label) for label in sequences[0]))
+            return _combine(
+                "parallel", (Node("activity", activity=label) for label in sequences[0])
+            )
 
     groups = defaultdict(list)
     for sequence in sequences:
@@ -104,9 +130,11 @@ def advance(node: Node, activity: Activity) -> Node | None:
         if activity in enabled(child):
             remainder = advance(child, activity)
             if node.operator == "sequence":
-                remainder = _combine("sequence", (remainder, *node.children[i + 1:]))
+                remainder = _combine("sequence", (remainder, *node.children[i + 1 :]))
             if node.operator == "parallel":
-                remainder = _combine("parallel", (*node.children[:i], remainder, *node.children[i + 1:]))
+                remainder = _combine(
+                    "parallel", (*node.children[:i], remainder, *node.children[i + 1 :])
+                )
             alternatives.append(remainder)
         if node.operator == "sequence" and not nullable(child):
             break
@@ -115,18 +143,22 @@ def advance(node: Node, activity: Activity) -> Node | None:
 
 class ProcessTreeForecaster(Forecaster):
     """Empirical waits and transition probabilities constrained by enabled work."""
+
     def __init__(self, index, **options):
         super().__init__(index, estimator="suffix", **options)
         self._trees: WeakKeyDictionary = WeakKeyDictionary()
 
-    def _weights(self, prefix: Prefix, snapshot: Snapshot, query: Query) -> dict[int, float]:
+    def _weights(
+        self, prefix: Prefix, snapshot: Snapshot, query: Query
+    ) -> dict[int, float]:
         base = super()._weights(prefix, snapshot, query)
         if not base:
             return base
         if snapshot not in self._trees:
             cases = {row.ref.case.key: row.ref.case for row in snapshot.rows}
             self._trees[snapshot] = discover(
-                tuple(event.activity for event in case.events) for case in cases.values()
+                tuple(event.activity for event in case.events)
+                for case in cases.values()
             )
         state = self._trees[snapshot]
         for event in query.events:
@@ -137,5 +169,9 @@ class ProcessTreeForecaster(Forecaster):
         possible: set[Token] = set(enabled(state))
         if nullable(state):
             possible.add(Marker.END)
-        constrained = {i: weight for i, weight in base.items() if snapshot.rows[i].activity in possible}
+        constrained = {
+            i: weight
+            for i, weight in base.items()
+            if snapshot.rows[i].activity in possible
+        }
         return constrained or base

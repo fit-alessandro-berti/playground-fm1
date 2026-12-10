@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
-from datetime import datetime
 import math
-from typing import Mapping
+from collections import defaultdict
+from collections.abc import Mapping
+from datetime import datetime
 
 from ..distance import prefix_distance
 from ..forecast import Forecaster
@@ -21,7 +21,13 @@ class CompetingRisksForecaster(Forecaster):
     Ending an imported trace without closure never implies censoring at its
     last event. Open cases contribute exposure and no named transition.
     """
-    def __init__(self, index, administrative_cutoffs: Mapping[str, datetime] | None = None, **options):
+
+    def __init__(
+        self,
+        index,
+        administrative_cutoffs: Mapping[str, datetime] | None = None,
+        **options,
+    ):
         super().__init__(index, **options)
         self.administrative_cutoffs = dict(administrative_cutoffs or {})
         for key, cutoff in self.administrative_cutoffs.items():
@@ -31,7 +37,11 @@ class CompetingRisksForecaster(Forecaster):
                 raise ValueError("Censoring cutoff must use the process clock")
 
     def _distribution(
-        self, prefix: Prefix, snapshot: Snapshot, query: Query, history_cutoff: datetime,
+        self,
+        prefix: Prefix,
+        snapshot: Snapshot,
+        query: Query,
+        history_cutoff: datetime,
     ) -> tuple[dict[int, float], float, float | None, int]:
         base = self._weights(prefix, snapshot, query)
         risks = defaultdict(list)
@@ -51,7 +61,11 @@ class CompetingRisksForecaster(Forecaster):
         unit = 1 / max(len(cases), 1)
         count = 0
         for key, cutoff in self.administrative_cutoffs.items():
-            if key == query.case.key or key not in self.index.history_cases or cutoff > history_cutoff:
+            if (
+                key == query.case.key
+                or key not in self.index.history_cases
+                or cutoff > history_cutoff
+            ):
                 continue
             case = self.index.log.cases[key]
             if case.closure and case.closure.available_at <= history_cutoff:
@@ -63,7 +77,10 @@ class CompetingRisksForecaster(Forecaster):
             if snapshot.condition and not snapshot.condition(state):
                 continue
             distance = prefix_distance(
-                prefix, state, snapshot.scale, timing=self.timing,
+                prefix,
+                state,
+                snapshot.scale,
+                timing=self.timing,
                 business=snapshot.gower if self.business else None,
             )
             weight = unit * math.exp(-distance.value / self.tau) * distance.coverage

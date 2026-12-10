@@ -2,14 +2,19 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from test_prefix_forecast import at, make_case, make_log
 
 from fm1 import Marker, Query
 from fm1.index import PrefixIndex
 from fm1.models import CompetingRisksForecaster, ProcessTreeForecaster, TreeForecaster
 from fm1.models.structure import advance, discover, enabled, nullable
-from fm1.similarity import cluster_cases, cluster_variants, process_distances, process_profile, variants
-
-from test_prefix_forecast import at, make_case, make_log
+from fm1.similarity import (
+    cluster_cases,
+    cluster_variants,
+    process_distances,
+    process_profile,
+    variants,
+)
 
 
 def test_process_tree_recovers_parallel_order_and_constrains_enabled_work():
@@ -21,8 +26,10 @@ def test_process_tree_recovers_parallel_order_and_constrains_enabled_work():
     assert enabled(advance(after_start, ("A",))) == {("B",)}
     assert not nullable(after_start)
     assert nullable(advance(advance(advance(after_start, ("A",)), ("B",)), ("T",)))
-    past = [make_case(f"past{i}", *((name, 5 + j) for j, (name,) in enumerate(sequence)))
-            for i, sequence in enumerate(source)]
+    past = [
+        make_case(f"past{i}", *((name, 5 + j) for j, (name,) in enumerate(sequence)))
+        for i, sequence in enumerate(source)
+    ]
     running = make_case("running", ("S", 50), ("A", 52))
     q = Query.from_case(running, at(52), ordinal=1)
     f = ProcessTreeForecaster(PrefixIndex(make_log(*past))).forecast(q)
@@ -30,8 +37,9 @@ def test_process_tree_recovers_parallel_order_and_constrains_enabled_work():
 
 
 def test_scikit_learn_forest_preserves_supported_labels_and_joint_delays():
-    past = [make_case(f"past{i}", ("S", i), ("T", i + 5), ("U", i + 12))
-            for i in range(10)]
+    past = [
+        make_case(f"past{i}", ("S", i), ("T", i + 5), ("U", i + 12)) for i in range(10)
+    ]
     running = make_case("running", ("S", 100), ("T", 105))
     q = Query.from_case(running, at(100), ordinal=0)
     f = TreeForecaster(PrefixIndex(make_log(*past)), trees=12).forecast(q)
@@ -45,9 +53,12 @@ def test_open_cases_provide_censored_mass_only_after_administrative_cutoff():
     open_case = replace(make_case("open", ("A", 0)), closure=None)
     running = make_case("running", ("A", 100))
     model = CompetingRisksForecaster(
-        PrefixIndex(make_log(closed, open_case)), {"open": at(25)},
+        PrefixIndex(make_log(closed, open_case)),
+        {"open": at(25)},
     )
-    before = model.forecast(Query.from_case(make_case("later", ("A", 20)), at(20), ordinal=0))
+    before = model.forecast(
+        Query.from_case(make_case("later", ("A", 20)), at(20), ordinal=0)
+    )
     assert before.censoring_cases == 0
     q = Query.from_case(running, at(100), ordinal=0)
     after = model.forecast(q)
@@ -75,8 +86,10 @@ def test_cluster_cases_variants_and_name_invariant_process_profiles():
     assert set(cluster_variants(log, 2).medoids) == {group.sequence for group in groups}
     renamed_cases = {}
     for case in log.cases.values():
-        events = tuple(replace(e, activity=tuple("new:" + token for token in e.activity))
-                       for e in case.events)
+        events = tuple(
+            replace(e, activity=tuple("new:" + token for token in e.activity))
+            for e in case.events
+        )
         renamed_cases[case.key] = replace(case, events=events)
     renamed = replace(log, process_key="renamed", cases=renamed_cases)
     matrix = process_distances([process_profile(log), process_profile(renamed)])

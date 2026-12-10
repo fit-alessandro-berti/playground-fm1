@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, fields
+import gzip
+from collections.abc import Callable, Collection, Mapping
+from dataclasses import dataclass, field, fields, replace
 from datetime import UTC, datetime
 from hashlib import sha256
+from itertools import groupby
 from pathlib import Path
-from typing import Callable, Collection, Mapping
 from xml.etree import ElementTree as ET
 from zoneinfo import ZoneInfo
-import gzip
 
 from .records import Attribute, Attributes, Case, Closure, Event, Log
 
@@ -22,6 +23,7 @@ class ImportPolicy:
     complete_traces: bool | Collection[str] = False
     classifier: tuple[str, ...] | None = None
     availability_key: str | None = None
+    sequence_key: str | None = None
     event_id_keys: tuple[str, ...] = ("event.id", "id")
     start_key: str | None = None
     start_known_key: str | None = None
@@ -57,10 +59,16 @@ def _attribute(element: ET.Element, scope: str) -> Attribute:
     raw = element.get("value")
     children = tuple(
         _attribute(child, scope)
-        for group in element for child in ([group] if group.get("key") else group)
+        for group in element
+        for child in ([group] if group.get("key") else group)
         if child.get("key") is not None
     )
-    converters: dict[str, Callable] = {"date": _date, "int": int, "float": float, "boolean": _boolean}
+    converters: dict[str, Callable] = {
+        "date": _date,
+        "int": int,
+        "float": float,
+        "boolean": _boolean,
+    }
     try:
         value = converters[kind](raw) if kind in converters and raw is not None else raw
     except ValueError:
@@ -72,8 +80,11 @@ def _attribute(element: ET.Element, scope: str) -> Attribute:
 
 
 def _attributes(element: ET.Element, scope: str) -> dict[str, Attribute]:
-    return {child.attrib["key"]: _attribute(child, scope) for child in element
-            if child.get("key") is not None}
+    return {
+        child.attrib["key"]: _attribute(child, scope)
+        for child in element
+        if child.get("key") is not None
+    }
 
 
 def _value(attributes: Attributes, key: str | None) -> object:
@@ -84,7 +95,9 @@ def _value(attributes: Attributes, key: str | None) -> object:
 class _Clock:
     def __init__(self, policy: ImportPolicy):
         if policy.source_timezone and policy.naive_wall_clock:
-            raise ValueError("Choose either a source timezone or the offline wall-clock policy")
+            raise ValueError(
+                "Choose either a source timezone or the offline wall-clock policy"
+            )
         self.zone = ZoneInfo(policy.source_timezone) if policy.source_timezone else None
         self.wall = policy.naive_wall_clock
         self.mode: str | None = None
@@ -99,21 +112,28 @@ class _Clock:
             late = value.replace(tzinfo=self.zone, fold=1)
             valid = (
                 early.utcoffset() == late.utcoffset()
-                and early.astimezone(UTC).astimezone(self.zone).replace(tzinfo=None) == value
+                and early.astimezone(UTC).astimezone(self.zone).replace(tzinfo=None)
+                == value
             )
             value = max((early, late), key=lambda point: point.astimezone(UTC))
         mode = "utc" if value.tzinfo is not None else "wall"
         if mode == "wall" and not self.wall:
-            raise ValueError("Naive timestamps require source_timezone or naive_wall_clock=True")
+            raise ValueError(
+                "Naive timestamps require source_timezone or naive_wall_clock=True"
+            )
         if self.mode not in (None, mode):
-            raise ValueError("A process cannot mix aware and unresolved naive timestamps")
+            raise ValueError(
+                "A process cannot mix aware and unresolved naive timestamps"
+            )
         self.mode = mode
         if mode == "utc":
             local = value.astimezone(self.zone) if self.zone else value
             value = value.astimezone(UTC)
         return value, valid, local
 
-    def read(self, attributes: Attributes, key: str | None) -> tuple[datetime | None, bool]:
+    def read(
+        self, attributes: Attributes, key: str | None
+    ) -> tuple[datetime | None, bool]:
         value = _value(attributes, key)
         if value is None:
             return None, False
@@ -122,7 +142,9 @@ class _Clock:
 
 
 def _defaults(
-    attributes: dict[str, Attribute], scope: str, globals_: Mapping[str, Attributes],
+    attributes: dict[str, Attribute],
+    scope: str,
+    globals_: Mapping[str, Attributes],
     policy: ImportPolicy,
 ) -> dict[str, Attribute]:
     for mapped_scope, key in policy.use_global_defaults:
@@ -131,20 +153,29 @@ def _defaults(
         declaration = globals_.get(scope, {}).get(key)
         if declaration:
             attributes[key] = Attribute(
-                scope, key, declaration.xes_type, declaration.value,
-                False, declaration.raw, declaration.children,
+                scope,
+                key,
+                declaration.xes_type,
+                declaration.value,
+                False,
+                declaration.raw,
+                declaration.children,
             )
     return attributes
 
 
-def _parse_case(element, process, classifier, policy, globals_, clock) -> tuple[Case, bool]:
+def _parse_case(
+    element, process, classifier, policy, globals_, clock
+) -> tuple[Case, bool]:
     attributes = _defaults(_attributes(element, "trace"), "trace", globals_, policy)
     key = _value(attributes, "concept:name")
     if not isinstance(key, str) or not key:
         raise ValueError("Each trace requires a nonempty concept:name")
     events = []
     availability_assumed = False
-    for ordinal, element_event in enumerate(child for child in element if _tag(child) == "event"):
+    for ordinal, element_event in enumerate(
+        child for child in element if _tag(child) == "event"
+    ):
         raw = _defaults(_attributes(element_event, "event"), "event", globals_, policy)
         try:
             values = tuple(_value(raw, part) for part in classifier)
@@ -154,21 +185,51 @@ def _parse_case(element, process, classifier, policy, globals_, clock) -> tuple[
             activity = values
             stamp = _value(raw, "time:timestamp")
             if not isinstance(stamp, (datetime, str)):
-                raise ValueError("Missing or invalid event timestamp")
+                raise TypeError("Missing or invalid event timestamp")
             event_time, valid, local = clock.normalize(stamp)
             available, arrival_valid = clock.read(raw, policy.availability_key)
             availability_assumed |= available is None
             event_id = next(
-                (str(_value(raw, field)) for field in policy.event_id_keys
-                 if _value(raw, field) is not None), (process, key, ordinal)
+                (
+                    str(_value(raw, field))
+                    for field in policy.event_id_keys
+                    if _value(raw, field) is not None
+                ),
+                (process, key, ordinal),
             )
-            events.append(Event(
-                process, key, ordinal, activity, event_time, available or event_time,
-                raw, event_id, valid and (available is None or arrival_valid), local,
-            ))
+            sequence = _value(raw, policy.sequence_key)
+            sequence = sequence if type(sequence) is int else None
+            events.append(
+                Event(
+                    process,
+                    key,
+                    ordinal,
+                    activity,
+                    event_time,
+                    available or event_time,
+                    raw,
+                    event_id,
+                    valid and (available is None or arrival_valid),
+                    local,
+                    sequence,
+                )
+            )
         except (TypeError, ValueError) as error:
-            raise ValueError(f"{process}/{key}, event ordinal {ordinal}: {error}") from error
-    events.sort(key=lambda event: event.order)
+            raise ValueError(
+                f"{process}/{key}, event ordinal {ordinal}: {error}"
+            ) from error
+    if policy.sequence_key:
+        events.sort(key=lambda event: (event.time, event.ordinal))
+        ordered = []
+        for _, group in groupby(events, key=lambda event: event.time):
+            tied = list(group)
+            if all(event.source_sequence is not None for event in tied):
+                ordered.extend(sorted(tied, key=lambda event: event.order))
+            else:
+                ordered.extend(replace(event, source_sequence=None) for event in tied)
+        events = ordered
+    else:
+        events.sort(key=lambda event: event.order)
 
     known_from = {}
     for attribute_key, time_key in policy.trace_known_keys.items():
@@ -191,20 +252,40 @@ def _parse_case(element, process, classifier, policy, globals_, clock) -> tuple[
         if policy.closure_available_key is None or visible is not None:
             if events and end < events[-1].time:
                 raise ValueError(f"{process}/{key}: closure precedes the final event")
-            closure = Closure(end, max(end, visible or end), False,
-                              end_valid and (visible is None or visible_valid))
+            closure = Closure(
+                end,
+                max(end, visible or end),
+                False,
+                end_valid and (visible is None or visible_valid),
+            )
     elif flag and policy.closure_available_key:
         visible, visible_valid = clock.read(attributes, policy.closure_available_key)
         if visible is not None and visible_valid:
             if events and visible < events[-1].time:
-                raise ValueError(f"{process}/{key}: closure visibility precedes the final event")
+                raise ValueError(
+                    f"{process}/{key}: closure visibility precedes the final event"
+                )
             closure = Closure(visible, visible, False, False)
     selected = policy.complete_traces
-    if closure is None and (selected is True or (selected and key in selected)) and events:
+    if (
+        closure is None
+        and (selected is True or (selected and key in selected))
+        and events
+    ):
         last = events[-1]
-        closure = Closure(last.time, last.available_at, True, last.time_valid)
-    return Case(process, key, tuple(events), attributes, known_from,
-                start, (start_known or start) if start else None, closure), availability_assumed
+        closure = Closure(
+            last.time, max(last.time, last.available_at), True, last.time_valid
+        )
+    return Case(
+        process,
+        key,
+        tuple(events),
+        attributes,
+        known_from,
+        start,
+        (start_known or start) if start else None,
+        closure,
+    ), availability_assumed
 
 
 def load_xes(path: str | Path, policy: ImportPolicy | None = None) -> Log:
@@ -214,7 +295,9 @@ def load_xes(path: str | Path, policy: ImportPolicy | None = None) -> Log:
     dataset = path.name.removesuffix(".gz").removesuffix(".xes")
     process = policy.process_key or dataset
     classifier = policy.classifier or (
-        ("concept:name", "lifecycle:transition") if dataset in LIFECYCLE_LOGS else ("concept:name",)
+        ("concept:name", "lifecycle:transition")
+        if dataset in LIFECYCLE_LOGS
+        else ("concept:name",)
     )
     clock = _Clock(policy)
     globals_: dict[str, Attributes] = {}
@@ -235,9 +318,13 @@ def load_xes(path: str | Path, policy: ImportPolicy | None = None) -> Log:
                     scope = element.get("scope", "")
                     globals_[scope] = _attributes(element, scope)
                 if tag == "trace":
-                    case, used_fallback = _parse_case(element, process, classifier, policy, globals_, clock)
+                    case, used_fallback = _parse_case(
+                        element, process, classifier, policy, globals_, clock
+                    )
                     if case.key in cases:
-                        raise ValueError(f"{process}: duplicate trace concept:name {case.key!r}")
+                        raise ValueError(
+                            f"{process}: duplicate trace concept:name {case.key!r}"
+                        )
                     cases[case.key] = case
                     assumed |= used_fallback
                 if tag in {"global", "trace"}:
@@ -250,12 +337,22 @@ def load_xes(path: str | Path, policy: ImportPolicy | None = None) -> Log:
         for chunk in iter(lambda: source.read(1024 * 1024), b""):
             digest.update(chunk)
     configuration = tuple(
-        (item.name, _configuration(getattr(policy, item.name))) for item in fields(policy)
+        (item.name, _configuration(getattr(policy, item.name)))
+        for item in fields(policy)
     )
     digest.update(repr((process, classifier, configuration)).encode())
-    return Log(process, cases, str(path), classifier, clock.mode or (
-        "wall" if policy.naive_wall_clock else "utc"
-    ), policy.source_timezone, globals_, metadata, assumed, digest.hexdigest())
+    return Log(
+        process,
+        cases,
+        str(path),
+        classifier,
+        clock.mode or ("wall" if policy.naive_wall_clock else "utc"),
+        policy.source_timezone,
+        globals_,
+        metadata,
+        assumed,
+        digest.hexdigest(),
+    )
 
 
 def _configuration(value):
@@ -264,3 +361,18 @@ def _configuration(value):
     if isinstance(value, Mapping):
         return tuple(sorted(value.items()))
     return value
+
+
+def parse_cutoff(log: Log, value: str | datetime) -> datetime:
+    """Resolve a caller-supplied time on the same axis as its process."""
+    clock = _Clock(
+        ImportPolicy(
+            source_timezone=log.source_timezone,
+            naive_wall_clock=not log.absolute_time,
+        )
+    )
+    clock.mode = log.clock
+    stamp, valid, _ = clock.normalize(value)
+    if not valid:
+        raise ValueError("An ambiguous cutoff requires an explicit UTC offset")
+    return stamp

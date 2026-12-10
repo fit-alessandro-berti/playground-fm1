@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from bisect import bisect_right
-from collections import defaultdict, OrderedDict
+from collections import OrderedDict, defaultdict
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from functools import cached_property
 from hashlib import sha256
 from itertools import pairwise
-from typing import Callable, Collection, Sequence
 
 import numpy as np
 from sklearn.feature_extraction import DictVectorizer
@@ -19,7 +19,7 @@ from sklearn.preprocessing import normalize
 from .business import Gower
 from .distance import Distance, prefix_distance
 from .prefix import Anchor, Encoder, Prefix, case_anchors, seconds
-from .records import Case, Log, Token
+from .records import Log, Token
 
 Selector = Callable[[Prefix], bool]
 
@@ -32,8 +32,13 @@ class Match:
 
 class Snapshot:
     def __init__(
-        self, rows: Sequence[Anchor], scale: float, encoder: Encoder,
-        version: str, case_count: int, condition: Selector | None = None,
+        self,
+        rows: Sequence[Anchor],
+        scale: float,
+        encoder: Encoder,
+        version: str,
+        case_count: int,
+        condition: Selector | None = None,
     ):
         self.rows = tuple(rows)
         self.scale = scale
@@ -59,29 +64,48 @@ class Snapshot:
         if not self.observed:
             return None
         vectorizer = DictVectorizer()
-        matrix = normalize(vectorizer.fit_transform(self.rows[i].prefix.ngrams for i in self.observed))
+        matrix = normalize(
+            vectorizer.fit_transform(self.rows[i].prefix.ngrams for i in self.observed)
+        )
         neighbors = NearestNeighbors(metric="cosine", algorithm="brute").fit(matrix)
         return vectorizer, neighbors
 
     @cached_property
     def gower(self) -> Gower:
-        return Gower.fit(self.encoder.fields, [row.prefix.business for row in self.rows])
+        return Gower.fit(
+            self.encoder.fields, [row.prefix.business for row in self.rows]
+        )
 
     @cached_property
     def clock_only(self) -> Snapshot:
-        rows = [row for row in self.rows if (
-            row.prefix.count == 0 or row.ref.event is None or row.ref.event.time != row.prefix.anchor
-        )]
+        rows = [
+            row
+            for row in self.rows
+            if (
+                row.prefix.count == 0
+                or row.ref.event is None
+                or row.ref.event.time != row.prefix.anchor
+            )
+        ]
         if len(rows) == len(self.rows):
             return self
         return Snapshot(
-            rows, self.scale, self.encoder, sha256((self.version + ":clock").encode()).hexdigest(),
-            len({row.ref.case.key for row in rows}), self.condition,
+            rows,
+            self.scale,
+            self.encoder,
+            sha256((self.version + ":clock").encode()).hexdigest(),
+            len({row.ref.case.key for row in rows}),
+            self.condition,
         )
 
     def nearest(
-        self, query: Prefix, *, timing: bool = True, business: bool = False,
-        limit: int = 64, shortlist: int = 256,
+        self,
+        query: Prefix,
+        *,
+        timing: bool = True,
+        business: bool = False,
+        limit: int = 64,
+        shortlist: int = 256,
     ) -> list[Match]:
         if not limit or not self.rows:
             return []
@@ -89,30 +113,48 @@ class Snapshot:
         if query.count == 0:
             pool.update(self._shortlist(self.starts, query, shortlist))
         else:
-            pool.update(self._shortlist(self.exact.get(query.sequence_hash, ()), query, shortlist))
+            pool.update(
+                self._shortlist(
+                    self.exact.get(query.sequence_hash, ()), query, shortlist
+                )
+            )
             for suffix in query.suffixes:
-                pool.update(self._shortlist(self.suffix.get(suffix, ()), query, shortlist))
+                pool.update(
+                    self._shortlist(self.suffix.get(suffix, ()), query, shortlist)
+                )
             if self._sparse:
                 vectorizer, neighbors = self._sparse
                 vector = vectorizer.transform([query.ngrams])
                 if vector.nnz:
                     indexes = neighbors.kneighbors(
-                        vector, n_neighbors=min(shortlist, len(self.observed)), return_distance=False,
+                        vector,
+                        n_neighbors=min(shortlist, len(self.observed)),
+                        return_distance=False,
                     )[0]
                     pool.update(self.observed[index] for index in indexes)
             if not pool:
                 pool.update(self._shortlist(self.observed, query, shortlist))
         distances = [
-            Match(index, prefix_distance(
-                query, self.rows[index].prefix, self.scale, timing=timing,
-                business=self.gower if business else None,
-            ))
+            Match(
+                index,
+                prefix_distance(
+                    query,
+                    self.rows[index].prefix,
+                    self.scale,
+                    timing=timing,
+                    business=self.gower if business else None,
+                ),
+            )
             for index in pool
         ]
-        distances.sort(key=lambda match: (
-            match.distance.value, -match.distance.coverage,
-            abs(self.rows[match.index].prefix.progress - query.progress), match.index,
-        ))
+        distances.sort(
+            key=lambda match: (
+                match.distance.value,
+                -match.distance.coverage,
+                abs(self.rows[match.index].prefix.progress - query.progress),
+                match.index,
+            )
+        )
         selected = []
         per_case: dict[str, int] = defaultdict(int)
         for match in distances:
@@ -125,15 +167,20 @@ class Snapshot:
                 break
         return selected
 
-    def _shortlist(self, indexes: Collection[int], query: Prefix, limit: int) -> list[int]:
+    def _shortlist(
+        self, indexes: Collection[int], query: Prefix, limit: int
+    ) -> list[int]:
         if len(indexes) <= limit:
             return list(indexes)
         # Match progress before applying the more expensive masked distances.
         # Dispersion across the bucket avoids tying every shortlist to the oldest cases.
-        ranked = sorted(indexes, key=lambda index: (
-            abs(self.rows[index].prefix.progress - query.progress),
-            abs(self.rows[index].prefix.repeats - query.repeats),
-        ))
+        ranked = sorted(
+            indexes,
+            key=lambda index: (
+                abs(self.rows[index].prefix.progress - query.progress),
+                abs(self.rows[index].prefix.repeats - query.repeats),
+            ),
+        )
         chosen = []
         counts: dict[str, int] = defaultdict(int)
         for index in ranked:
@@ -150,34 +197,51 @@ class PrefixIndex:
     """A versioned history with visibility evaluated before search or fitting."""
 
     def __init__(
-        self, log: Log, encoder: Encoder | None = None, *,
+        self,
+        log: Log,
+        encoder: Encoder | None = None,
+        *,
         history_cases: Collection[str] | None = None,
     ):
         self.log = log
         self.encoder = encoder or Encoder()
         if history_cases is not None and set(history_cases) - log.cases.keys():
             raise ValueError("Unknown history case keys")
-        self.history_cases = frozenset(log.cases if history_cases is None else history_cases)
-        chosen = (case for key, case in log.cases.items()
-                  if key in self.history_cases)
+        self.history_cases = frozenset(
+            log.cases if history_cases is None else history_cases
+        )
+        chosen = (case for key, case in log.cases.items() if key in self.history_cases)
         entries = [
             (ready, case.closure.assumed, case.key, case)
-            for case in chosen if case.closure is not None
+            for case in chosen
+            if case.closure is not None
             if (ready := case.context_available_at) is not None
         ]
         entries.sort(key=lambda entry: entry[:3])
         self._cases = [case for _, _, _, case in entries]
         self._eligibility = [(ready, assumed) for ready, assumed, _, _ in entries]
-        self._positions = {case.key: position for position, case in enumerate(self._cases)}
-        self._version = sha256(repr((
-            log.version, tuple(self._positions), self.encoder.fields, self.encoder.calendar,
-        )).encode()).hexdigest()
+        self._positions = {
+            case.key: position for position, case in enumerate(self._cases)
+        }
+        self._version = sha256(
+            repr(
+                (
+                    log.version,
+                    tuple(self._positions),
+                    self.encoder.fields,
+                    self.encoder.calendar,
+                )
+            ).encode()
+        ).hexdigest()
         self._anchors: list[tuple[Anchor, ...]] = []
         self._positive_gaps: list[tuple[float, ...]] = []
         self._cache: OrderedDict[tuple[int, str | None], Snapshot] = OrderedDict()
 
     def snapshot(
-        self, cutoff: datetime, *, exclude: str | None = None,
+        self,
+        cutoff: datetime,
+        *,
+        exclude: str | None = None,
         condition: Selector | None = None,
     ) -> Snapshot:
         if (cutoff.tzinfo is not None) != self.log.absolute_time:
@@ -191,13 +255,21 @@ class PrefixIndex:
         if condition is None and cache_key in self._cache:
             self._cache.move_to_end(cache_key)
             return self._cache[cache_key]
-        for case in self._cases[len(self._anchors):stop]:
+        for case in self._cases[len(self._anchors) : stop]:
             self._anchors.append(case_anchors(case, self.encoder))
-            self._positive_gaps.append(tuple(
-                gap for left, right in pairwise(case.events)
-                if (gap := seconds(left.time, right.time, left.time_valid and right.time_valid))
-                is not None and gap > 0
-            ))
+            self._positive_gaps.append(
+                tuple(
+                    gap
+                    for left, right in pairwise(case.events)
+                    if (
+                        gap := seconds(
+                            left.time, right.time, left.time_valid and right.time_valid
+                        )
+                    )
+                    is not None
+                    and gap > 0
+                )
+            )
         rows = []
         gaps = []
         count = 0
@@ -206,7 +278,9 @@ class PrefixIndex:
                 continue
             anchors = self._anchors[position]
             if condition is not None:
-                anchors = tuple(anchor for anchor in anchors if condition(anchor.prefix))
+                anchors = tuple(
+                    anchor for anchor in anchors if condition(anchor.prefix)
+                )
             if anchors:
                 count += 1
                 rows.extend(anchors)
@@ -216,7 +290,9 @@ class PrefixIndex:
         if condition is not None:
             for row in rows:
                 digest.update(repr((row.ref.case.key, row.ref.next_index)).encode())
-        snapshot = Snapshot(rows, scale, self.encoder, digest.hexdigest(), count, condition)
+        snapshot = Snapshot(
+            rows, scale, self.encoder, digest.hexdigest(), count, condition
+        )
         if condition is None:
             self._cache[cache_key] = snapshot
             if len(self._cache) > 2:
