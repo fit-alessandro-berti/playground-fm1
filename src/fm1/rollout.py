@@ -1,0 +1,299 @@
+"""Joint forward simulation with frozen history and explicit censoring."""
+
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Callable, Literal, Mapping
+import math
+
+import numpy as np
+
+from .forecast import Forecast, Forecaster, Interval, JointSample, interval
+from .index import Selector, Snapshot
+from .prefix import Anchor, Prefix, seconds
+from .records import Attribute, Attributes, Event, Marker, Query, Token
+
+Stop = Literal["completed", "time_cap", "event_cap", "unsupported", "missing_timing", "missing_inputs"]
+
+
+@dataclass(frozen=True, slots=True)
+class Step:
+    activity: Token
+    wait: float | None
+    attributes: Attributes = field(default_factory=dict)
+
+    def __post_init__(self):
+        if self.activity != Marker.END and not isinstance(self.activity, tuple):
+            raise ValueError("A simulated step must be an activity or END")
+        if self.wait is not None and (not math.isfinite(self.wait) or self.wait < 0):
+            raise ValueError("Simulated waits must be finite and nonnegative")
+
+
+Rule = Callable[[Prefix, Step], Step]
+
+
+@dataclass(frozen=True, slots=True)
+class Scenario:
+    name: str
+    condition: Selector | None = None
+    rule: Rule | None = None
+    condition_each_step: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class RolloutConfig:
+    paths: int = 200
+    max_events: int = 100
+    horizon_seconds: float = 30 * 24 * 3600
+    seed: int | None = None
+
+    def __post_init__(self):
+        if self.paths < 1 or self.max_events < 1:
+            raise ValueError("Rollout path and event counts must be positive")
+        if not math.isfinite(self.horizon_seconds) or self.horizon_seconds < 0:
+            raise ValueError("Rollout horizon must be finite and nonnegative")
+
+
+@dataclass(frozen=True, slots=True)
+class SimulatedEvent:
+    activity: Token
+    wait: float | None
+    time: datetime | None
+    attributes: Attributes
+
+
+@dataclass(frozen=True, slots=True)
+class Path:
+    suffix: tuple[SimulatedEvent, ...]
+    stop: Stop
+    elapsed: float
+    completion: datetime | None
+
+    @property
+    def completed(self) -> bool:
+        return self.stop == "completed"
+
+
+@dataclass(frozen=True, slots=True)
+class Rollout:
+    cutoff: datetime
+    paths: tuple[Path, ...]
+    horizon_seconds: float
+    absolute_time: bool
+    first: Forecast
+    duration_kpi: str
+
+    @property
+    def stops(self) -> dict[str, int]:
+        return dict(Counter(path.stop for path in self.paths))
+
+    @property
+    def completion_probability(self) -> float:
+        return sum(path.completed for path in self.paths) / len(self.paths)
+
+    @property
+    def unresolved_share(self) -> float:
+        return 1 - self.completion_probability
+
+    def remaining_time(self, *, level: float = 0.9) -> Interval | None:
+        resolved = [path.elapsed for path in self.paths if path.completed]
+        return interval(resolved, [1.0] * len(resolved), level)
+
+    def remaining_time_bounds(self, *, level: float = 0.9) -> tuple[Interval, Interval]:
+        """Empirical completion-time quantile bounds including censored paths."""
+        lower = [path.elapsed for path in self.paths]
+        upper = [path.elapsed if path.completed else math.inf for path in self.paths]
+        weights = [1.0] * len(lower)
+        return interval(lower, weights, level), interval(upper, weights, level)
+
+    def completion_dates(
+        self, *, level: float = 0.9,
+    ) -> tuple[datetime, datetime, datetime] | None:
+        elapsed = self.remaining_time(level=level)
+        if elapsed is None or not self.absolute_time:
+            return None
+        return tuple(self.cutoff + timedelta(seconds=seconds)
+                     for seconds in (elapsed.median, elapsed.lower, elapsed.upper))
+
+    def deadline_bounds(self, deadline: datetime) -> tuple[float, float]:
+        elapsed = (deadline - self.cutoff).total_seconds()
+        if elapsed < 0:
+            return 0.0, 0.0
+        on_time = sum(path.completed and path.elapsed <= elapsed for path in self.paths)
+        unknown = sum(
+            not path.completed and (path.elapsed < elapsed or (
+                path.elapsed == elapsed and path.stop != "time_cap"
+            ))
+            for path in self.paths
+        )
+        return on_time / len(self.paths), (on_time + unknown) / len(self.paths)
+
+
+def _sample_step(sample: JointSample) -> Step:
+    event = sample.anchor.ref.event
+    return Step(sample.activity, sample.wait, event.attributes if event else {})
+
+
+def _historical_tail(anchor: Anchor):
+    reference = anchor.ref
+    case = reference.case
+    for index in range(reference.next_index + 1, len(case.events) + 1):
+        previous = case.events[index - 1]
+        if index < len(case.events):
+            event = case.events[index]
+            yield Step(event.activity, seconds(previous.time, event.time, previous.time_valid and event.time_valid),
+                       event.attributes)
+        else:
+            closure = case.closure
+            yield Step(Marker.END, seconds(previous.time, closure.time,
+                                          previous.time_valid and closure.time_valid))
+
+
+class Simulator:
+    def __init__(self, forecaster: Forecaster):
+        self.forecaster = forecaster
+
+    def run(
+        self, query: Query, config: RolloutConfig | None = None, *, scenario: Scenario | None = None,
+    ) -> Rollout:
+        options = config or RolloutConfig()
+        index = self.forecaster.index
+        if query.case.process_key != index.log.process_key:
+            raise ValueError("Query and history must belong to the same process")
+        condition = scenario.condition if scenario else None
+        root = index.encoder.encode(query)
+        available = index.snapshot(query.cutoff, exclude=query.case.key, condition=condition)
+        first = self.forecaster.predict_prefix(query, root, available)
+        snapshot = available if condition is None or scenario.condition_each_step else index.snapshot(
+            query.cutoff, exclude=query.case.key,
+        )
+        rng = np.random.default_rng(options.seed)
+        first_weights = np.array([sample.probability for sample in first.samples])
+        draws = (
+            [first.samples[i] for i in rng.choice(
+                len(first_weights), size=options.paths, p=first_weights / first_weights.sum(),
+            )] if len(first_weights) else [None] * options.paths
+        )
+        paths = tuple(self._path(query, root, first, draw, snapshot, options, scenario, rng)
+                      for draw in draws)
+        return Rollout(query.cutoff, paths, options.horizon_seconds,
+                       index.log.absolute_time and first.absolute_origin is not None,
+                       first, index.log.duration_kpi)
+
+    def _path(
+        self, root_query: Query, root: Prefix, first: Forecast, sample: JointSample | None,
+        snapshot: Snapshot, config: RolloutConfig, scenario: Scenario | None,
+        rng: np.random.Generator,
+    ) -> Path:
+        cutoff = root_query.cutoff
+        events = list(root_query.events)
+        suffix: list[SimulatedEvent] = []
+        prefix = root
+        start = cutoff if first.timing_reference == "cutoff" else root.anchor
+        now = start
+        elapsed = 0.0
+        replay = self.forecaster.estimator == "suffix_replay"
+        if sample is None:
+            return Path((), "unsupported", 0.0, None)
+        tail = iter(_historical_tail(sample.anchor)) if replay else iter(())
+        step = _sample_step(sample)
+        while True:
+            if scenario and scenario.rule:
+                step = scenario.rule(prefix, step)
+            if step.wait is None or now is None:
+                suffix.append(SimulatedEvent(step.activity, None, None, step.attributes))
+                return Path(tuple(suffix), "missing_timing", elapsed, None)
+            instant = now + timedelta(seconds=step.wait)
+            if instant < cutoff:
+                suffix.append(SimulatedEvent(step.activity, None, None, step.attributes))
+                return Path(tuple(suffix), "missing_timing", elapsed, None)
+            next_elapsed = (instant - cutoff).total_seconds()
+            if next_elapsed > config.horizon_seconds:
+                return Path(tuple(suffix), "time_cap", config.horizon_seconds, None)
+            elapsed = next_elapsed
+            suffix.append(SimulatedEvent(step.activity, step.wait, instant, step.attributes))
+            if step.activity == Marker.END:
+                return Path(tuple(suffix), "completed", elapsed, instant)
+            if len(suffix) == config.max_events:
+                return Path(tuple(suffix), "event_cap", elapsed, None)
+            ordinal = max((event.ordinal for event in events), default=-1) + 1
+            event = Event(
+                root_query.case.process_key, root_query.case.key, ordinal, step.activity,
+                instant, instant, step.attributes, (root_query.case.process_key, root_query.case.key, ordinal),
+                local_time=self._local_time(instant, sample, events),
+            )
+            events.append(event)
+            query = Query(root_query.case, instant, tuple(events), ordinal)
+            prefix = self.forecaster.index.encoder.encode(query)
+            required_missing = any(
+                spec.required_in_rollout and not prefix.business[spec.name].observed
+                for spec in self.forecaster.index.encoder.fields
+            )
+            if required_missing:
+                return Path(tuple(suffix), "missing_inputs", elapsed, None)
+            now = instant
+            if replay:
+                step = next(tail, None)
+                if step is None:
+                    return Path(tuple(suffix), "unsupported", elapsed, None)
+            else:
+                sample = self.forecaster.predict_prefix(query, prefix, snapshot).draw(rng)
+                if sample is None:
+                    return Path(tuple(suffix), "unsupported", elapsed, None)
+                step = _sample_step(sample)
+
+    def _local_time(
+        self, instant: datetime, sample: JointSample | None, events: list[Event],
+    ) -> datetime | None:
+        if instant.tzinfo is None:
+            return None
+        zone = self.forecaster.index.log.source_timezone
+        if zone:
+            from zoneinfo import ZoneInfo
+            return instant.astimezone(ZoneInfo(zone))
+        if events and events[-1].local_time:
+            return instant.astimezone(events[-1].local_time.tzinfo)
+        event = sample.anchor.ref.event if sample else None
+        if event and event.local_time:
+            return instant.astimezone(event.local_time.tzinfo)
+        return None
+
+
+def observed_value(name: str, value: object, *, activity: Token | None = None) -> Selector:
+    """Condition historical decision prefixes on an allowlisted observed value."""
+    def condition(prefix: Prefix) -> bool:
+        attribute = prefix.business.get(name)
+        return bool(
+            attribute is not None and attribute.observed
+            and attribute.value in (value, (type(value).__name__, value))
+            and (activity is None or prefix.recent[-1] == activity)
+        )
+    return condition
+
+
+def route(mapping: Mapping[Token, Token]) -> Rule:
+    def rule(prefix: Prefix, step: Step) -> Step:
+        activity = mapping.get(step.activity, step.activity)
+        return Step(activity, step.wait, step.attributes if activity == step.activity else {})
+    return rule
+
+
+def rescale_wait(factor: float) -> Rule:
+    if not math.isfinite(factor) or factor < 0:
+        raise ValueError("Wait factor must be finite and nonnegative")
+
+    def rule(prefix: Prefix, step: Step) -> Step:
+        return Step(step.activity, None if step.wait is None else step.wait * factor, step.attributes)
+    return rule
+
+
+def assign_resource(key: str, value: str, *, activity: Token | None = None) -> Rule:
+    def rule(prefix: Prefix, step: Step) -> Step:
+        if step.activity == Marker.END or (activity is not None and step.activity != activity):
+            return step
+        attributes = dict(step.attributes)
+        attributes[key] = Attribute("event", key, "string", value, raw=value)
+        return Step(step.activity, step.wait, attributes)
+    return rule

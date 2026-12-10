@@ -47,7 +47,7 @@ def test_worked_example():
     assert row.prefix.business["event.amount.anchor"].value == 24.52
     assert row.prefix.business["event.org:resource.handoff"].value is True
     assert row.activity == ("C_Check_Credit",)
-    assert round(row.delay) == 1890
+    assert row.delay == pytest.approx(1890.506715)
     assert row.ref.event.activity == row.activity
     assert not log.absolute_time
 
