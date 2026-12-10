@@ -29,9 +29,17 @@ python test.py event_logs/00001_o2c.xes.gz \
   --query-case Case_00357 --prefix-events 2
 ```
 
-The test report includes next-activity accuracy and log loss, candidate coverage, conditional wait error, and whole-case completion accuracy and edit similarity. It compares next-event metrics with the context-only empirical baseline. Use `--output` to save the JSON report.
+The test tables include next-activity accuracy and log loss, candidate coverage, conditional wait error, and whole-case completion accuracy and edit similarity. Conditional wait error uses the observed next activity or the unnamed bucket when that activity falls outside the shortlist. The tables compare next-event metrics with the context-only empirical baseline.
 
-Training shows progress through the logs and fitting iterations. Testing shows progress through query cases. Both write progress to stderr so stdout stays readable as JSON. Use `--no-progress` to hide the bars.
+Both commands print tables by default. Use `--format json` for JSON on stdout or `--output report.json` to save the JSON alongside the terminal report. Progress bars and training messages go to stderr. Use `--no-progress` to hide the bars.
+
+## Training diagnostics
+
+After fitting, training samples up to 16 held-out query cases per log and builds context from earlier cases. Each validation log gets equal weight. Use `--validation-cases` to change the sample size, with zero to use every held-out case. Use `--no-diagnostics` for a fitting-only run.
+
+- **Feature importance** measures how held-out activity log loss, normalized log-wait error, and whole-case edit similarity change when one learned feature contribution is muted. The empirical context still supplies the candidates and baseline estimates. Wait errors use `log1p(wait / context scale)` so processes with different time scales can be compared. Whole-case similarity scores deterministic completions from the start of the case.
+- **Feature training evidence** reports example counts, the number of supporting logs, the effective number of logs, and coefficient sign stability. An activity example counts when candidates within that prefix differ on the feature. A timing example counts when its training log has variation in that feature among timed prefixes. Counts are sampled training exposures. Effective logs use the inverse sum of squared per-log shares, so they fall when evidence is concentrated. Sign stability is the fraction of converged leave-one-log-out fits that retain the coefficient's sign. An estimate is unavailable for zero coefficients or when no comparison fits are available. Case completion uses both fitted tasks, so its feature impact appears in the ablation table.
+- **Log contribution** refits the same model with one training log removed, then compares it with the full fit on fixed held-out cases from the other logs. Positive values mean the feature or log helped on the selected validation cases. Negative values mean it hurt. Correlated features can share credit.
 
 ## How it works
 

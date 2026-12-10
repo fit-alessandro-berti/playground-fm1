@@ -30,6 +30,7 @@ def test_train_on_one_file_and_predict_an_unseen_file(tmp_path, capsys):
     write_log(tmp_path / "source.xes", ("a", "b", "c"))
     unseen = tmp_path / "unseen.xes"
     write_log(unseen, ("request", "review", "approval"))
+    train_report = tmp_path / "train.json"
     assert (
         main(
             [
@@ -42,15 +43,22 @@ def test_train_on_one_file_and_predict_an_unseen_file(tmp_path, capsys):
                 "2",
                 "--support-size",
                 "2",
+                "--output",
+                str(train_report),
             ],
             root=tmp_path,
         )
         == 0
     )
     training = capsys.readouterr()
-    trained = json.loads(training.out)
+    trained = json.loads(train_report.read_text())
     assert trained["training_logs"] == 1
     assert trained["training_episodes"] == 2
+    assert trained["diagnostics"]["validation"]["logs"] == 1
+    assert trained["fitted_log_wait_mae"] is not None
+    assert "Feature importance" in training.out
+    assert "Feature training evidence" in training.out
+    assert "Log contribution" in training.out
     assert "Preparing training logs" in training.err and "1/1" in training.err
     assert "source.xes:" in training.err and "training queries" in training.err
     assert "Fitting model" in training.err
@@ -68,6 +76,8 @@ def test_train_on_one_file_and_predict_an_unseen_file(tmp_path, capsys):
                 "case-7",
                 "--prefix-events",
                 "1",
+                "--format",
+                "json",
             ],
             root=tmp_path,
         )
@@ -82,6 +92,18 @@ def test_train_on_one_file_and_predict_an_unseen_file(tmp_path, capsys):
     assert report["next_event"]["timed_prefixes"] == 2
     assert report["completion"]["exact_accuracy"] == 1
     assert report["cases"][0]["predicted_suffix"] == ["review", "approval"]
+    test_report = tmp_path / "test.json"
+    assert (
+        main(
+            ["test", str(unseen), "--output", str(test_report), "--no-progress"],
+            root=tmp_path,
+        )
+        == 0
+    )
+    table = capsys.readouterr()
+    assert "Next-event quality" in table.out and "Whole-case completion" in table.out
+    assert "Conditional wait MAE" in table.out and not table.err
+    assert json.loads(test_report.read_text())["query_cases"] == 3
     with pytest.raises(SystemExit) as failure:
         main(
             ["test", str(unseen), "--support-case", "case-7", "--query-case", "case-7"],
