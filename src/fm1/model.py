@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Hashable
+from collections.abc import Collection, Hashable
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -49,8 +49,17 @@ class Model:
         if not math.isfinite(self.wait_intercept):
             raise ValueError("Invalid wait intercept")
 
-    def probabilities(self, candidates: Candidates) -> np.ndarray:
+    def probabilities(
+        self,
+        candidates: Candidates,
+        *,
+        allowed: Collection[Hashable] | None = None,
+    ) -> np.ndarray:
         scores = candidates.features @ self.activity_weights + np.log(candidates.prior)
+        if allowed is not None:
+            scores = np.where(
+                [label in allowed for label in candidates.labels], scores, -np.inf
+            )
         weights = np.exp(scores - scores.max())
         return weights / weights.sum()
 
@@ -117,12 +126,8 @@ class Model:
         rng = np.random.default_rng(seed) if seed is not None else None
         for _ in range(max_events + 1):
             candidates = context.candidates(cursor)
-            probabilities = self.probabilities(candidates)
-            if cursor.node is not None:
-                children = cursor.node.table.outcomes
-                allowed = np.asarray([label in children for label in candidates.labels])
-                probabilities *= allowed
-                probabilities /= probabilities.sum()
+            allowed = cursor.node.table.outcomes if cursor.node is not None else None
+            probabilities = self.probabilities(candidates, allowed=allowed)
             selected = (
                 int(rng.choice(len(probabilities), p=probabilities))
                 if rng is not None

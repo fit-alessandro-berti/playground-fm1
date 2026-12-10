@@ -112,9 +112,9 @@ def test_completion_follows_a_compatible_case_even_with_repeat_biased_weights():
 
     evidence = Context([Case(("first", "next", "last"))])
     model = Model.empirical()
-    model.activity_weights[FEATURE_NAMES.index("same_as_last")] = 20.0
+    model.activity_weights[FEATURE_NAMES.index("same_as_last")] = 1000.0
     prefix = Case(("first",))
     assert model.predict(evidence, prefix)[0].activity == "first"
-    result = model.complete(evidence, prefix, max_events=3)
+    result = model.complete(evidence, prefix, max_events=3, seed=2)
     assert result.activities == ("next", "last")
     assert result.status == "end"
