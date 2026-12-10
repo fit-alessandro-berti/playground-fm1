@@ -33,9 +33,11 @@ The test report includes next-activity accuracy and log loss, candidate coverage
 
 ## How it works
 
-The context built from the supplied cases provides activity candidates and counts at several levels, including exact prefixes, recent transitions, and process-wide frequencies. For each candidate, the model sees numeric features such as relative frequency, repetition, recency, transition support, and typical waits. Activity names serve as local equality keys. The fitted coefficients apply to new candidates assembled from new cases, and inference uses a bounded shortlist and small vector operations. An unnamed outcome accounts for activity outside that shortlist.
+The context built from the supplied cases provides activity candidates and counts at several levels, including exact prefixes, recent transitions, and process-wide frequencies. For each candidate, the model sees numeric features such as relative frequency, repeated-activity patterns, progress against observed case lengths, and typical waits. Activity names serve as local equality keys. The fitted coefficients apply to new candidates assembled from new cases, and inference uses a bounded shortlist and small vector operations. An unnamed outcome accounts for activity outside that shortlist.
 
-Training fits a regularized conditional logistic model for activity choices and Scikit-Learn ridge regression for waits. The learned coefficients adjust the empirical estimates for each prefix. Waits are fitted relative to the median positive gap in the supplied cases and converted back to seconds for forecasts. XES input uses `concept:name` and optional `time:timestamp`. Offset-free logs use within-file wall-clock time unless you set `--source-timezone`. A trace boundary supplies the end of a complete example in offline replay.
+Training fits a regularized conditional logistic model for activity choices and Scikit-Learn ridge regression for waits. The learned coefficients adjust the empirical estimates for each prefix. Waits are fitted relative to the median positive gap in the supplied cases and converted back to seconds for forecasts. Whole-case decoding follows observed branches when the supplied examples contain the visible prefix. It uses the learned next-event distribution directly for an unfamiliar prefix.
+
+XES input uses `concept:name` and optional `time:timestamp`. Offset-free logs use within-file wall-clock time unless you set `--source-timezone`. A trace boundary supplies the end of a complete example in offline replay.
 
 ## Python API
 

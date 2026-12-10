@@ -14,7 +14,7 @@ import numpy as np
 from .cases import Case, Special
 from .context import FEATURE_NAMES, Candidates, Context, Cursor
 
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,7 +104,11 @@ class Model:
         max_events: int = 64,
         seed: int | None = None,
     ) -> Completion:
-        """Generate a continuation. A seed selects reproducible sampling."""
+        """Decode a case continuation, using observed branches when available.
+
+        A seed selects reproducible sampling. For a prefix outside the
+        support trie, use the learned next-event distribution directly.
+        """
         if max_events < 1:
             raise ValueError("The continuation event cap must be positive")
         cursor = context.cursor(prefix)
@@ -114,6 +118,11 @@ class Model:
         for _ in range(max_events + 1):
             candidates = context.candidates(cursor)
             probabilities = self.probabilities(candidates)
+            if cursor.node is not None:
+                children = cursor.node.table.outcomes
+                allowed = np.asarray([label in children for label in candidates.labels])
+                probabilities *= allowed
+                probabilities /= probabilities.sum()
             selected = (
                 int(rng.choice(len(probabilities), p=probabilities))
                 if rng is not None

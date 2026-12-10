@@ -81,3 +81,40 @@ def test_candidate_budget_and_unnamed_probability():
     results = Model.empirical().predict(context)
     assert results[0].activity is Special.UNKNOWN
     assert all(result.wait_seconds is None for result in results)
+
+
+def test_shape_evidence_transfers_to_a_prefix_with_unseen_labels():
+    from fm1.context import FEATURE_NAMES
+
+    context = Context(
+        [
+            Case(("A", "B", "A", "C")),
+            Case(("D", "E", "D", "F")),
+        ]
+    )
+    prefix = Case(("unseen-1", "unseen-2", "unseen-1"))
+    candidates = context.candidates(context.cursor(prefix))
+    i = candidates.labels.index("C")
+    assert candidates.features[i, FEATURE_NAMES.index("log_exact_count")] == 0
+    assert candidates.features[i, FEATURE_NAMES.index("shape_outcome_share")] > 0
+    exact = context.candidates(context.cursor(Case(("A", "B", "A"))))
+    assert (
+        exact.features[
+            exact.labels.index("A"),
+            FEATURE_NAMES.index("candidate_occurrence_overflow"),
+        ]
+        > 0
+    )
+
+
+def test_completion_follows_a_compatible_case_even_with_repeat_biased_weights():
+    from fm1.context import FEATURE_NAMES
+
+    evidence = Context([Case(("first", "next", "last"))])
+    model = Model.empirical()
+    model.activity_weights[FEATURE_NAMES.index("same_as_last")] = 20.0
+    prefix = Case(("first",))
+    assert model.predict(evidence, prefix)[0].activity == "first"
+    result = model.complete(evidence, prefix, max_events=3)
+    assert result.activities == ("next", "last")
+    assert result.status == "end"

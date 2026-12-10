@@ -103,7 +103,6 @@ def _train(args: argparse.Namespace) -> dict:
         raise ValueError(f"Unknown excluded logs: {', '.join(sorted(unknown))}")
     if args.prefixes_per_case < 1:
         raise ValueError("The number of training prefixes per case must be positive")
-    rng = np.random.default_rng(args.seed)
     data = Episodes()
     start = perf_counter()
     logs = episode_count = 0
@@ -118,7 +117,7 @@ def _train(args: argparse.Namespace) -> dict:
             repeats=args.episodes_per_log,
             support_size=args.support_size,
             query_size=args.queries_per_episode,
-            rng=rng,
+            rng=np.random.default_rng(args.seed),
         ):
             context = Context(episode.support)
             data.add(context, episode.queries, max_prefixes=args.prefixes_per_case)

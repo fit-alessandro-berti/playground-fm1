@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+from bisect import bisect_left, bisect_right
+from collections import Counter
 from collections.abc import Hashable, Iterable, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -49,6 +51,13 @@ FEATURE_NAMES = (
     "end_repeat_ratio",
     "repetition_progress",
     "suffix_share_agreement",
+    "relative_end_progress",
+    "end_length_hazard",
+    "candidate_occurrence_overflow",
+    "shape_outcome_share",
+    "log_shape_outcome_support",
+    "shape_wait",
+    "gap_alignment",
 )
 
 
@@ -118,6 +127,19 @@ class Cursor:
         if self.node is not None:
             self.node = self.node.children.get(activity)
 
+    def shape(self) -> tuple[int, ...]:
+        seen: dict[Hashable, int] = {}
+        return (
+            self.size.bit_length(),
+            *(seen.setdefault(label, len(seen)) for label in self.suffix),
+        )
+
+    def relation(self, label: Hashable) -> int:
+        if label is Special.END:
+            return -1
+        position = self.last_position.get(label, 0)
+        return min(self.size - position + 1, 4) if position else 0
+
 
 @dataclass(frozen=True, slots=True)
 class Candidates:
@@ -135,6 +157,8 @@ class Context:
         if not cases:
             raise ValueError("Supply at least one completed context case")
         self.case_count = len(cases)
+        self._lengths = sorted(len(case.activities) for case in cases)
+        self._length_location = math.log1p(median(self._lengths))
         gaps = [
             gap
             for case in cases
@@ -148,10 +172,16 @@ class Context:
         self._global = Table()
         self._positions: dict[int, Table] = {}
         self._suffixes: dict[tuple[Hashable, ...], Table] = {}
+        self._shapes: dict[tuple[int, ...], Table] = {}
+        self._max_occurrences: dict[Hashable, int] = {}
         for case in cases:
             self._add_case(case)
 
     def _add_case(self, case: Case) -> None:
+        for label, count in Counter(case.activities).items():
+            self._max_occurrences[label] = max(
+                count, self._max_occurrences.get(label, 0)
+            )
         cursor = self.cursor()
         for i, label in enumerate((*case.activities, Special.END)):
             wait = case.wait(i)
@@ -159,6 +189,9 @@ class Context:
             transformed = self.log_gap(wait) if label is not Special.END else None
             self._global.add(label, transformed)
             self._positions.setdefault(i.bit_length(), Table()).add(label, transformed)
+            self._shapes.setdefault(cursor.shape(), Table()).add(
+                cursor.relation(label), transformed
+            )
             for width in range(1, len(cursor.suffix) + 1):
                 suffix = cursor.suffix[-width:]
                 self._suffixes.setdefault(suffix, Table()).add(label, transformed)
@@ -227,7 +260,16 @@ class Context:
             repetition = 0.0
         last_gap = self.log_gap(cursor.last_gap)
         overall_wait = totals[0].wait_sum / max(totals[0].timed, 1)
-        for label, stats in zip(labels, zip(*columns)):
+        shape = self._shapes.get(cursor.shape())
+        shape_total = shape.total.count if shape else 0
+        relations = [cursor.relation(label) for label in labels]
+        alternatives = Counter(relations)
+        at_risk = bisect_left(self._lengths, cursor.size)
+        ended = bisect_right(self._lengths, cursor.size) - at_risk
+        length_hazard = (
+            ended / (self.case_count - at_risk) if at_risk < self.case_count else 1.0
+        )
+        for label, stats, relation in zip(labels, zip(*columns), relations):
             shares = [
                 item.count / total.count if total.count else 0.0
                 for item, total in zip(stats, totals)
@@ -244,6 +286,11 @@ class Context:
                     wait = (item.wait_sum + 5 * wait) / (item.timed + 5)
             frequency = cursor.frequencies.get(label, 0)
             last_position = cursor.last_position.get(label, 0)
+            shape_evidence = (
+                shape.outcomes.get(relation, EMPTY_STATS) if shape else EMPTY_STATS
+            )
+            max_occurrences = self._max_occurrences.get(label)
+            overflow = max(0, frequency + 1 - max_occurrences) if max_occurrences else 0
             features.append(
                 (
                     math.log(probability),
@@ -269,6 +316,15 @@ class Context:
                     repetition if label is Special.END else 0.0,
                     repetition if frequency else 0.0,
                     shares[2] * shares[3],
+                    log_length - self._length_location if label is Special.END else 0.0,
+                    length_hazard if label is Special.END else 0.0,
+                    math.log1p(overflow),
+                    shape_evidence.count / (shape_total * alternatives[relation])
+                    if shape_total
+                    else 0.0,
+                    math.log1p(shape_evidence.count),
+                    (shape_evidence.wait_sum + 5 * wait) / (shape_evidence.timed + 5),
+                    abs(last_gap - wait) if last_gap is not None else 0.0,
                 )
             )
             prior.append(probability)
